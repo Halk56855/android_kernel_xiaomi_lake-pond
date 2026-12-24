@@ -23,7 +23,7 @@ on:
       anykernel_ref:
         description: "AnyKernel3-a04 branch/tag/commit"
         required: false
-        default: "main"
+        default: "master"
         type: string
       apply_wildkernels_unicode_fix:
         description: "Apply WildKernels common/unicode_bypass_fix_6.1+.patch"
@@ -45,7 +45,7 @@ jobs:
     env:
       FINASU_REF: ${{ github.event.inputs.finasu_ref || 'v2.1.1' }}
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
-      ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'main' }}
+      ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'master' }}
       APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
       APPLY_WILDKERNELS_HIDE_ADB: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_wildkernels_hide_adb) && '1' || '0' }}
 
