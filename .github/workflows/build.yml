@@ -20,6 +20,11 @@ on:
         required: false
         default: "gki-android15-6.6"
         type: string
+      anykernel_ref:
+        description: "AnyKernel3-a04 branch/tag/commit"
+        required: false
+        default: "main"
+        type: string
       apply_wildkernels_unicode_fix:
         description: "Apply WildKernels common/unicode_bypass_fix_6.1+.patch"
         required: false
@@ -40,6 +45,7 @@ jobs:
     env:
       FINASU_REF: ${{ github.event.inputs.finasu_ref || 'v2.1.1' }}
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
+      ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'main' }}
       APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
       APPLY_WILDKERNELS_HIDE_ADB: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_wildkernels_hide_adb) && '1' || '0' }}
 
@@ -58,7 +64,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex git jq \
+            bc bison build-essential ccache cpio curl flex git jq zip \
             clang-18 lld-18 llvm-18 \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             libelf-dev libncurses-dev libssl-dev lz4 pahole \
@@ -239,6 +245,40 @@ jobs:
           make -j"$(nproc)" "${MAKE_ARGS[@]}" Image Image.gz Image.lz4
           ccache -s
 
+      - name: Package AnyKernel3 Flashable Zip
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          PKG="$RUNNER_TEMP/artifacts"
+          AK3_DIR="$RUNNER_TEMP/anykernel3"
+          mkdir -p "$PKG"
+
+          git clone --depth=1 --branch "$ANYKERNEL_REF" https://github.com/Halk56855/AnyKernel3-a04.git "$AK3_DIR"
+          AK3_COMMIT="$(git -C "$AK3_DIR" rev-parse --short HEAD)"
+          echo "AK3_REF=$ANYKERNEL_REF" >> "$RUNNER_TEMP/versions.env"
+          echo "AK3_COMMIT=$AK3_COMMIT" >> "$RUNNER_TEMP/versions.env"
+
+          # Clean any leftover placeholder binaries/git metadata inside AnyKernel3
+          rm -rf "$AK3_DIR/.git" "$AK3_DIR/Image" "$AK3_DIR/Image.gz" "$AK3_DIR/Image.lz4" "$AK3_DIR/dtb" "$AK3_DIR/dtbo.img"
+
+          # Copy kernel image according to AnyKernel3-a04 expectations (default to Image)
+          KERNEL_IMG="$OUT/arch/arm64/boot/Image"
+          if [ -f "$AK3_DIR/anykernel.sh" ] && grep -qE 'Image\.lz4' "$AK3_DIR/anykernel.sh"; then
+            KERNEL_IMG="$OUT/arch/arm64/boot/Image.lz4"
+          elif [ -f "$AK3_DIR/anykernel.sh" ] && grep -qE 'Image\.gz' "$AK3_DIR/anykernel.sh"; then
+            KERNEL_IMG="$OUT/arch/arm64/boot/Image.gz"
+          fi
+          cp "$KERNEL_IMG" "$AK3_DIR/"
+
+          KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
+          ZIP_NAME="AnyKernel3-lake-pond-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
+
+          (
+            cd "$AK3_DIR"
+            zip -r9 "$PKG/$ZIP_NAME" . -x '*.git*'
+          )
+          echo "ANYKERNEL_ZIP=$ZIP_NAME" >> "$RUNNER_TEMP/versions.env"
+
       - name: Verify Build & Package Artifacts
         run: |
           set -euo pipefail
@@ -263,6 +303,8 @@ jobs:
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
             echo "Kernel release: $KERNEL_RELEASE"
+            echo "AnyKernel3: Halk56855/AnyKernel3-a04 ($AK3_REF @ $AK3_COMMIT)"
+            echo "Flashable zip: $ANYKERNEL_ZIP"
             echo "FinaSU: $FINASU_REF ($FINASU_COMMIT)"
             echo "FinaSU manager cert size: ${{ steps.finasu_sig.outputs.size }}"
             echo "FinaSU manager cert sha256: ${{ steps.finasu_sig.outputs.hash }}"
@@ -273,7 +315,7 @@ jobs:
             echo "Overclock note: MT6768 CPU/GPU OPP & DVFS live in vendor_dlkm (.ko) and dtbo.img, not in GKI boot.img."
             echo ""
             echo "SHA256SUMS:"
-            (cd "$PKG" && sha256sum Image Image.gz Image.lz4)
+            (cd "$PKG" && sha256sum Image Image.gz Image.lz4 "$ANYKERNEL_ZIP")
           } | tee "$PKG/BUILD_INFO.txt"
 
           {
