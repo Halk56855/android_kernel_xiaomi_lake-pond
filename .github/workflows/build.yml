@@ -85,7 +85,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex git jq zip \
+            bc bison build-essential ccache cpio curl flex git jq unzip zip \
             clang-18 lld-18 llvm-18 \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             libelf-dev libncurses-dev libssl-dev lz4 pahole \
@@ -142,7 +142,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Fallback to the verified FinaSU v2.1.1 release APK v2 certificate.
           SIG_SIZE="0x2cc"
           SIG_HASH="2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
           mkdir -p "$RUNNER_TEMP/finasu_apk"
@@ -248,7 +247,6 @@ jobs:
           echo "=== Verified KSU/SUSFS config flags ==="
           grep -E "^CONFIG_(KSU|LOCALVERSION|KPROBES|KALLSYMS_ALL|OVERLAY_FS|EXT4_FS|HEADERS_INSTALL)" "$OUT/.config"
 
-          # Ensure required options did not get dropped by olddefconfig.
           for opt in \
             CONFIG_KSU=y \
             CONFIG_KSU_SUSFS=y \
@@ -289,13 +287,57 @@ jobs:
           make -j"$(nproc)" "${MAKE_ARGS[@]}" Image Image.gz Image.lz4
           ccache -s
 
+      - name: Repack Stock boot.img with New Kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          PKG="$RUNNER_TEMP/artifacts"
+          BOOT_WORK="$RUNNER_TEMP/boot_repack"
+          BOOT_SRC="$RUNNER_TEMP/stock_boot/boot.img"
+          mkdir -p "$BOOT_WORK" "$PKG"
+
+          # Download x86_64 magiskboot from latest Magisk release
+          MAGISK_TMP="$RUNNER_TEMP/magisk_dl"
+          mkdir -p "$MAGISK_TMP"
+          gh release download -R topjohnwu/Magisk --pattern 'Magisk-*.apk' --dir "$MAGISK_TMP" --clobber
+          MAGISK_APK="$(find "$MAGISK_TMP" -name 'Magisk-*.apk' | head -n 1)"
+          unzip -j -o "$MAGISK_APK" "lib/x86_64/libmagiskboot.so" -d "$BOOT_WORK"
+          mv "$BOOT_WORK/libmagiskboot.so" "$BOOT_WORK/magiskboot"
+          chmod +x "$BOOT_WORK/magiskboot"
+          rm -rf "$MAGISK_TMP"
+
+          cd "$BOOT_WORK"
+          ./magiskboot unpack "$BOOT_SRC"
+
+          # Match the kernel format expected by the unpacked stock boot.img
+          if [ -f kernel ]; then
+            if file kernel | grep -qi "gzip"; then
+              echo "Stock kernel is gzip-compressed -> using Image.gz"
+              cp "$OUT/arch/arm64/boot/Image.gz" kernel
+            elif file kernel | grep -qi "lz4"; then
+              echo "Stock kernel is lz4-compressed -> using Image.lz4"
+              cp "$OUT/arch/arm64/boot/Image.lz4" kernel
+            else
+              echo "Stock kernel is raw Image -> using Image"
+              cp "$OUT/arch/arm64/boot/Image" kernel
+            fi
+          else
+            cp "$OUT/arch/arm64/boot/Image" kernel
+          fi
+
+          ./magiskboot repack "$BOOT_SRC" "$PKG/boot.img"
+          echo "=== Repacked boot.img created ==="
+          ls -lh "$PKG/boot.img"
+          sha256sum "$PKG/boot.img"
+
       - name: Package AnyKernel3 Flashable Zip
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/out"
           PKG="$RUNNER_TEMP/artifacts"
           AK3_DIR="$RUNNER_TEMP/anykernel3"
-          BOOT_DIR="$RUNNER_TEMP/stock_boot"
           mkdir -p "$PKG"
 
           git clone --depth=1 --branch "$ANYKERNEL_REF" "$ANYKERNEL_REPO" "$AK3_DIR"
@@ -304,10 +346,8 @@ jobs:
           echo "AK3_REF=$ANYKERNEL_REF" >> "$RUNNER_TEMP/versions.env"
           echo "AK3_COMMIT=$AK3_COMMIT" >> "$RUNNER_TEMP/versions.env"
 
-          # Clean any leftover placeholder binaries/git metadata inside AnyKernel3
           rm -rf "$AK3_DIR/.git" "$AK3_DIR/Image" "$AK3_DIR/Image.gz" "$AK3_DIR/Image.lz4" "$AK3_DIR/dtb" "$AK3_DIR/dtbo.img" "$AK3_DIR/boot.img"
 
-          # Copy kernel image according to AnyKernel3 expectations (default to Image)
           KERNEL_IMG="$OUT/arch/arm64/boot/Image"
           if [ -f "$AK3_DIR/anykernel.sh" ] && grep -qE 'Image\.lz4' "$AK3_DIR/anykernel.sh"; then
             KERNEL_IMG="$OUT/arch/arm64/boot/Image.lz4"
@@ -315,9 +355,6 @@ jobs:
             KERNEL_IMG="$OUT/arch/arm64/boot/Image.gz"
           fi
           cp "$KERNEL_IMG" "$AK3_DIR/"
-
-          # Include reference stock boot.img inside the zip if needed by custom scripts
-          [ -f "$BOOT_DIR/boot.img" ] && cp "$BOOT_DIR/boot.img" "$AK3_DIR/stock_boot.img"
 
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           ZIP_NAME="AnyKernel3-lake-pond-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
@@ -335,7 +372,6 @@ jobs:
           PKG="$RUNNER_TEMP/artifacts"
           mkdir -p "$PKG"
 
-          # Verify SUSFS v2.4.0 registration symbols and FinaSU init are linked in.
           for sym in susfs_init susfs_add_sus_type susfs_add_sus_avd_allowed_by_type; do
             grep -qw "$sym" "$OUT/System.map" || { echo "ERROR: Missing $sym in System.map" >&2; exit 1; }
           done
@@ -352,7 +388,8 @@ jobs:
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
             echo "Kernel release: $KERNEL_RELEASE"
-            echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG (HyperOS 3.0.307, No root)"
+            echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG"
+            echo "Patched boot.img: boot.img (repacked with new kernel via magiskboot)"
             echo "AnyKernel3: $AK3_REPO ($AK3_REF @ $AK3_COMMIT)"
             echo "Flashable zip: $ANYKERNEL_ZIP"
             echo "FinaSU: $FINASU_REF ($FINASU_COMMIT)"
@@ -362,12 +399,11 @@ jobs:
             echo "WildKernels kernel_patches: $WILDKERNELS_REF @ $WILDKERNELS_COMMIT"
             echo "  unicode_bypass_fix_6.1+.patch: $APPLY_WILDKERNELS_UNICODE_FIX"
             echo "  hide_adb_jdwp_sockets.patch: $APPLY_WILDKERNELS_HIDE_ADB"
-            echo "Overclock note: MT6768 CPU/GPU OPP & DVFS live in vendor_dlkm (.ko) and dtbo.img, not in GKI boot.img."
             echo ""
             echo "SHA256SUMS:"
             (
               cd "$PKG"
-              FILES="Image Image.gz Image.lz4 stock_boot.img $ANYKERNEL_ZIP"
+              FILES="boot.img Image Image.gz Image.lz4 stock_boot.img $ANYKERNEL_ZIP"
               [ -f stock_init_boot.img ] && FILES="$FILES stock_init_boot.img"
               sha256sum $FILES
             )
