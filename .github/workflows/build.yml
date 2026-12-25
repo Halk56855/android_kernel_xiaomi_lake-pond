@@ -1,4 +1,4 @@
-name: Build Lake/Pond Kernel (FinaSU + SUSFS)
+name: Build Lake/Pond Kernel (FinaSU + SUSFS) by halk56855
 
 on:
   push:
