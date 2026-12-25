@@ -1,5 +1,8 @@
 name: Build Lake/Pond Kernel (FinaSU + SUSFS)
 
+permissions:
+  contents: read
+
 on:
   push:
     branches:
@@ -30,6 +33,16 @@ on:
         required: false
         default: "Redmi-14c"
         type: string
+      boot_release_repo:
+        description: "GitHub repo hosting the stock Boot release"
+        required: false
+        default: "Halk56855/android_kernel_xiaomi_lake-pond"
+        type: string
+      boot_release_tag:
+        description: "Release tag containing boot.img and init_boot.img"
+        required: false
+        default: "Boot"
+        type: string
       apply_wildkernels_unicode_fix:
         description: "Apply WildKernels common/unicode_bypass_fix_6.1+.patch"
         required: false
@@ -52,6 +65,8 @@ jobs:
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
       ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
+      BOOT_RELEASE_REPO: ${{ github.event.inputs.boot_release_repo || 'Halk56855/android_kernel_xiaomi_lake-pond' }}
+      BOOT_RELEASE_TAG: ${{ github.event.inputs.boot_release_tag || 'Boot' }}
       APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
       APPLY_WILDKERNELS_HIDE_ADB: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_wildkernels_hide_adb) && '1' || '0' }}
 
@@ -97,6 +112,29 @@ jobs:
           key: ccache-lake-6.6-finasu-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'lake_patches/**') }}
           restore-keys: |
             ccache-lake-6.6-finasu-
+
+      - name: Download Stock boot.img & init_boot.img
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BOOT_DIR="$RUNNER_TEMP/stock_boot"
+          PKG="$RUNNER_TEMP/artifacts"
+          mkdir -p "$BOOT_DIR" "$PKG"
+
+          gh release download "$BOOT_RELEASE_TAG" \
+            -R "$BOOT_RELEASE_REPO" \
+            --pattern 'boot.img' \
+            --pattern 'init_boot.img' \
+            --dir "$BOOT_DIR" \
+            --clobber
+
+          test -s "$BOOT_DIR/boot.img" || { echo "ERROR: boot.img missing or empty" >&2; exit 1; }
+          cp "$BOOT_DIR/boot.img" "$PKG/stock_boot.img"
+          if [ -s "$BOOT_DIR/init_boot.img" ]; then
+            cp "$BOOT_DIR/init_boot.img" "$PKG/stock_init_boot.img"
+          fi
+          sha256sum "$BOOT_DIR"/*.img
 
       - name: Resolve FinaSU Manager APK Signature
         id: finasu_sig
@@ -257,6 +295,7 @@ jobs:
           OUT="$RUNNER_TEMP/out"
           PKG="$RUNNER_TEMP/artifacts"
           AK3_DIR="$RUNNER_TEMP/anykernel3"
+          BOOT_DIR="$RUNNER_TEMP/stock_boot"
           mkdir -p "$PKG"
 
           git clone --depth=1 --branch "$ANYKERNEL_REF" "$ANYKERNEL_REPO" "$AK3_DIR"
@@ -266,7 +305,7 @@ jobs:
           echo "AK3_COMMIT=$AK3_COMMIT" >> "$RUNNER_TEMP/versions.env"
 
           # Clean any leftover placeholder binaries/git metadata inside AnyKernel3
-          rm -rf "$AK3_DIR/.git" "$AK3_DIR/Image" "$AK3_DIR/Image.gz" "$AK3_DIR/Image.lz4" "$AK3_DIR/dtb" "$AK3_DIR/dtbo.img"
+          rm -rf "$AK3_DIR/.git" "$AK3_DIR/Image" "$AK3_DIR/Image.gz" "$AK3_DIR/Image.lz4" "$AK3_DIR/dtb" "$AK3_DIR/dtbo.img" "$AK3_DIR/boot.img"
 
           # Copy kernel image according to AnyKernel3 expectations (default to Image)
           KERNEL_IMG="$OUT/arch/arm64/boot/Image"
@@ -276,6 +315,9 @@ jobs:
             KERNEL_IMG="$OUT/arch/arm64/boot/Image.gz"
           fi
           cp "$KERNEL_IMG" "$AK3_DIR/"
+
+          # Include reference stock boot.img inside the zip if needed by custom scripts
+          [ -f "$BOOT_DIR/boot.img" ] && cp "$BOOT_DIR/boot.img" "$AK3_DIR/stock_boot.img"
 
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           ZIP_NAME="AnyKernel3-lake-pond-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
@@ -310,6 +352,7 @@ jobs:
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
             echo "Kernel release: $KERNEL_RELEASE"
+            echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG (HyperOS 3.0.307, No root)"
             echo "AnyKernel3: $AK3_REPO ($AK3_REF @ $AK3_COMMIT)"
             echo "Flashable zip: $ANYKERNEL_ZIP"
             echo "FinaSU: $FINASU_REF ($FINASU_COMMIT)"
@@ -322,7 +365,12 @@ jobs:
             echo "Overclock note: MT6768 CPU/GPU OPP & DVFS live in vendor_dlkm (.ko) and dtbo.img, not in GKI boot.img."
             echo ""
             echo "SHA256SUMS:"
-            (cd "$PKG" && sha256sum Image Image.gz Image.lz4 "$ANYKERNEL_ZIP")
+            (
+              cd "$PKG"
+              FILES="Image Image.gz Image.lz4 stock_boot.img $ANYKERNEL_ZIP"
+              [ -f stock_init_boot.img ] && FILES="$FILES stock_init_boot.img"
+              sha256sum $FILES
+            )
           } | tee "$PKG/BUILD_INFO.txt"
 
           {
