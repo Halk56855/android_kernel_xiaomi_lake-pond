@@ -20,10 +20,15 @@ on:
         required: false
         default: "gki-android15-6.6"
         type: string
-      anykernel_ref:
-        description: "AnyKernel3-a04 branch/tag/commit"
+      anykernel_repo:
+        description: "AnyKernel3 git repository URL"
         required: false
-        default: "master"
+        default: "https://github.com/Halk56855/AnyKernel3.git"
+        type: string
+      anykernel_ref:
+        description: "AnyKernel3 branch/tag/commit (e.g. Redmi-14c or A04)"
+        required: false
+        default: "Redmi-14c"
         type: string
       apply_wildkernels_unicode_fix:
         description: "Apply WildKernels common/unicode_bypass_fix_6.1+.patch"
@@ -45,7 +50,8 @@ jobs:
     env:
       FINASU_REF: ${{ github.event.inputs.finasu_ref || 'v2.1.1' }}
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
-      ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'master' }}
+      ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
+      ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
       APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
       APPLY_WILDKERNELS_HIDE_ADB: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_wildkernels_hide_adb) && '1' || '0' }}
 
@@ -253,15 +259,16 @@ jobs:
           AK3_DIR="$RUNNER_TEMP/anykernel3"
           mkdir -p "$PKG"
 
-          git clone --depth=1 --branch "$ANYKERNEL_REF" https://github.com/Halk56855/AnyKernel3-a04.git "$AK3_DIR"
+          git clone --depth=1 --branch "$ANYKERNEL_REF" "$ANYKERNEL_REPO" "$AK3_DIR"
           AK3_COMMIT="$(git -C "$AK3_DIR" rev-parse --short HEAD)"
+          echo "AK3_REPO=$ANYKERNEL_REPO" >> "$RUNNER_TEMP/versions.env"
           echo "AK3_REF=$ANYKERNEL_REF" >> "$RUNNER_TEMP/versions.env"
           echo "AK3_COMMIT=$AK3_COMMIT" >> "$RUNNER_TEMP/versions.env"
 
           # Clean any leftover placeholder binaries/git metadata inside AnyKernel3
           rm -rf "$AK3_DIR/.git" "$AK3_DIR/Image" "$AK3_DIR/Image.gz" "$AK3_DIR/Image.lz4" "$AK3_DIR/dtb" "$AK3_DIR/dtbo.img"
 
-          # Copy kernel image according to AnyKernel3-a04 expectations (default to Image)
+          # Copy kernel image according to AnyKernel3 expectations (default to Image)
           KERNEL_IMG="$OUT/arch/arm64/boot/Image"
           if [ -f "$AK3_DIR/anykernel.sh" ] && grep -qE 'Image\.lz4' "$AK3_DIR/anykernel.sh"; then
             KERNEL_IMG="$OUT/arch/arm64/boot/Image.lz4"
@@ -303,7 +310,7 @@ jobs:
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
             echo "Kernel release: $KERNEL_RELEASE"
-            echo "AnyKernel3: Halk56855/AnyKernel3-a04 ($AK3_REF @ $AK3_COMMIT)"
+            echo "AnyKernel3: $AK3_REPO ($AK3_REF @ $AK3_COMMIT)"
             echo "Flashable zip: $ANYKERNEL_ZIP"
             echo "FinaSU: $FINASU_REF ($FINASU_COMMIT)"
             echo "FinaSU manager cert size: ${{ steps.finasu_sig.outputs.size }}"
