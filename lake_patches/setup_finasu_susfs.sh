@@ -50,6 +50,7 @@ esac
 SUSFS_URL="${SUSFS_URL:-https://gitlab.com/simonpunk/susfs4ksu.git}"
 SUSFS_PROJECT_PATH="${SUSFS_PROJECT_PATH:-simonpunk/susfs4ksu}"
 SUSFS_REF="${SUSFS_REF:-latest}"
+ALLOW_MISSING_FUSE_SUSFS_HOOK="${ALLOW_MISSING_FUSE_SUSFS_HOOK:-0}"
 
 WILDKERNELS_URL="${WILDKERNELS_URL:-https://github.com/WildKernels/kernel_patches.git}"
 WILDKERNELS_REPO_SLUG="${WILDKERNELS_REPO_SLUG:-WildKernels/kernel_patches}"
@@ -131,7 +132,7 @@ resolve_latest_susfs_ref() {
     local encoded_path
     encoded_path="$(printf '%s' "$SUSFS_PROJECT_PATH" | sed 's|/|%2F|g')"
 
-    if command -v curl >/dev/null 2>&1; then
+    if [[ "$SUSFS_URL" == *"gitlab.com"* ]] && command -v curl >/dev/null 2>&1; then
         local branches_json branch
         branches_json="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?per_page=100" 2>/dev/null || true)"
 
@@ -232,7 +233,7 @@ if [ -z "$SUSFS_REF" ] || [ "$SUSFS_REF" = "latest" ] || [ "$SUSFS_REF" = "auto"
     SUSFS_REF="$(resolve_latest_susfs_ref)"
 fi
 
-echo "=== [3/6] Applying SUSFS (requested=${SUSFS_REQUESTED_REF} -> resolved=${SUSFS_REF}) ==="
+echo "=== [3/6] Applying SUSFS from ${SUSFS_URL} (requested=${SUSFS_REQUESTED_REF} -> resolved=${SUSFS_REF}) ==="
 SUSFS_DIR="$EXT_DIR/susfs4ksu"
 clone_ref "$SUSFS_URL" "$SUSFS_REF" "$SUSFS_DIR"
 SUSFS_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
@@ -259,8 +260,12 @@ echo "SUSFS version: $SUSFS_VERSION"
 PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
 if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
     if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
-        echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${ROOT_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
-        exit 1
+        if [ "$ALLOW_MISSING_FUSE_SUSFS_HOOK" = "1" ]; then
+            echo "::warning::susfs_is_fuse_dirent_sus_path is missing in SUSFS (${SUSFS_REF}); continuing because ALLOW_MISSING_FUSE_SUSFS_HOOK=1."
+        else
+            echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${ROOT_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
+            exit 1
+        fi
     fi
 fi
 
@@ -375,6 +380,7 @@ ROOT_IMPL=$ROOT_IMPL
 ROOT_URL=$ROOT_URL
 ROOT_REF=$ROOT_REF
 ROOT_COMMIT=$ROOT_COMMIT
+SUSFS_URL=$SUSFS_URL
 SUSFS_REF=$SUSFS_REF
 SUSFS_COMMIT=$SUSFS_COMMIT
 SUSFS_VERSION=$SUSFS_VERSION
