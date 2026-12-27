@@ -253,6 +253,37 @@ jobs:
           APPLY_WILDKERNELS_HIDE_ADB="$APPLY_WILDKERNELS_HIDE_ADB" \
           ./lake_patches/setup_finasu_susfs.sh
 
+      - name: Guard missing SUSFS FUSE dirent symbol if absent
+        run: |
+          set -euo pipefail
+          PATH_HIDE="drivers/kernelsu/feature/path_hide.c"
+          if [ -f "$PATH_HIDE" ] && grep -q "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE"; then
+            if ! grep -rn "susfs_is_fuse_dirent_sus_path" fs/ include/ 2>/dev/null | grep -vq "drivers/kernelsu"; then
+              echo "::warning::susfs_is_fuse_dirent_sus_path missing in kernel/SUSFS; injecting fallback stub in path_hide.c"
+              python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          p = Path("drivers/kernelsu/feature/path_hide.c")
+          src = p.read_text(encoding="utf-8", errors="ignore")
+
+          if "static inline bool susfs_is_fuse_dirent_sus_path(" not in src and "susfs_is_fuse_dirent_sus_path(" in src:
+              m = re.search(r"susfs_is_fuse_dirent_sus_path\(([^;)]*)\)", src)
+              arg_count = 1
+              if m and m.group(1).strip():
+                  arg_count = len([x for x in m.group(1).split(",") if x.strip()])
+              params = ", ".join(f"unsigned long a{i}" for i in range(arg_count))
+              stub = f"\nstatic __maybe_unused bool susfs_is_fuse_dirent_sus_path({params}) {{ return false; }}\n"
+              anchor = "static int ph_filldir("
+              if anchor in src:
+                  src = src.replace(anchor, stub + "\n" + anchor, 1)
+              else:
+                  src = stub + src
+              p.write_text(src, encoding="utf-8")
+          PY
+            fi
+          fi
+
       - name: Apply Experimental OC Patches (Optional)
         run: |
           set -euo pipefail
