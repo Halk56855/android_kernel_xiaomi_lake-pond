@@ -1,4 +1,4 @@
-name: Build Lake/Pond Kernel (FinaSU + SUSFS) by halk56855
+name: Build Lake/Pond Kernel (Matrix Root Implementations) by halk56855
 
 permissions:
   contents: read
@@ -10,13 +10,41 @@ on:
     - cron: "0 3 * * 0"
   workflow_dispatch:
     inputs:
-      finasu_ref:
-        description: "FinaSU git tag/branch/commit (leave 'latest' for auto)"
+      root_impl:
+        description: "Root implementation to build ('all' or single impl)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - finasu
+          - kernelsu
+          - kernelsu-next
+          - bakasu
+          - suki-su-ultra
+          - kowsu
+      root_ref:
+        description: "Root git tag/branch/commit (leave 'latest' for auto)"
         required: false
         default: "latest"
         type: string
+      root_url:
+        description: "Optional custom git URL (used when building a single impl)"
+        required: false
+        default: ""
+        type: string
+      root_repo_slug:
+        description: "Optional owner/repo slug (used when building a single impl)"
+        required: false
+        default: ""
+        type: string
       susfs_ref:
         description: "simonpunk/susfs4ksu git branch/tag/commit (leave 'latest' for auto)"
+        required: false
+        default: "latest"
+        type: string
+      wildkernels_ref:
+        description: "WildKernels/kernel_patches ref (leave 'latest' for auto)"
         required: false
         default: "latest"
         type: string
@@ -50,22 +78,85 @@ on:
         required: false
         default: false
         type: boolean
+      apply_nomount:
+        description: "Include maxsteeel/nomount"
+        required: false
+        default: false
+        type: boolean
+      apply_baseband_guard:
+        description: "Include vc-teahouse/Baseband-guard"
+        required: false
+        default: false
+        type: boolean
+      fetch_droidspaces:
+        description: "Fetch ravindu644/Droidspaces-OSS into metadata/artifacts"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build:
-    name: Build arm64 GKI 6.6 Kernel (FinaSU + SUSFS)
+    name: Build arm64 GKI 6.6 (${{ matrix.root_impl }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    fail-fast: false
+
+    strategy:
+      matrix:
+        include:
+          - root_impl: finasu
+            root_repo_slug: LyraVoid/FinaSU
+            root_url: https://github.com/LyraVoid/FinaSU.git
+            root_fallback_ref: v2.2.1
+            artifact_suffix: finasu
+          - root_impl: kernelsu
+            root_repo_slug: tiann/KernelSU
+            root_url: https://github.com/tiann/KernelSU.git
+            root_fallback_ref: main
+            artifact_suffix: kernelsu
+          - root_impl: kernelsu-next
+            root_repo_slug: KernelSU-Next/KernelSU-Next
+            root_url: https://github.com/KernelSU-Next/KernelSU-Next.git
+            root_fallback_ref: next
+            artifact_suffix: kernelsu-next
+          - root_impl: bakasu
+            root_repo_slug: Bakasu-Project/BakaSU
+            root_url: https://github.com/Bakasu-Project/BakaSU.git
+            root_fallback_ref: main
+            artifact_suffix: bakasu
+          - root_impl: suki-su-ultra
+            root_repo_slug: SukiSU-Ultra/SukiSU-Ultra
+            root_url: https://github.com/SukiSU-Ultra/SukiSU-Ultra.git
+            root_fallback_ref: main
+            artifact_suffix: suki-su-ultra
+          - root_impl: kowsu
+            root_repo_slug: KowSU/KowSU
+            root_url: https://github.com/KowSU/KowSU.git
+            root_fallback_ref: main
+            artifact_suffix: kowsu
+
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.root_impl == 'all' ||
+      inputs.root_impl == matrix.root_impl
 
     env:
-      FINASU_REF: ${{ github.event.inputs.finasu_ref || 'latest' }}
+      ROOT_IMPL: ${{ matrix.root_impl }}
+      ROOT_REPO_SLUG: ${{ (github.event_name == 'workflow_dispatch' && inputs.root_impl != 'all' && inputs.root_repo_slug != '') && inputs.root_repo_slug || matrix.root_repo_slug }}
+      ROOT_URL: ${{ (github.event_name == 'workflow_dispatch' && inputs.root_impl != 'all' && inputs.root_url != '') && inputs.root_url || matrix.root_url }}
+      ROOT_FALLBACK_REF: ${{ matrix.root_fallback_ref }}
+      ROOT_REF: ${{ github.event.inputs.root_ref || 'latest' }}
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'latest' }}
+      WILDKERNELS_REF: ${{ github.event.inputs.wildkernels_ref || 'latest' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
       ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
       BOOT_RELEASE_REPO: ${{ github.event.inputs.boot_release_repo || 'Halk56855/android_kernel_xiaomi_lake-pond' }}
       BOOT_RELEASE_TAG: ${{ github.event.inputs.boot_release_tag || 'Boot' }}
       APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
       APPLY_WILDKERNELS_HIDE_ADB: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_wildkernels_hide_adb) && '1' || '0' }}
+      APPLY_NOMOUNT: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_nomount) && '1' || '0' }}
+      APPLY_BASEBAND_GUARD: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_baseband_guard) && '1' || '0' }}
+      FETCH_DROIDSPACES: ${{ (github.event_name == 'workflow_dispatch' && inputs.fetch_droidspaces) && '1' || '0' }}
 
     steps:
       - name: Free Disk Space
@@ -100,15 +191,15 @@ jobs:
           done
           echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/clang/bin/clang" --version
-          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache-${{ matrix.root_impl }}" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ccache
-          key: ccache-lake-6.6-finasu-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'lake_patches/**') }}
+          path: ${{ runner.temp }}/ccache-${{ matrix.root_impl }}
+          key: ccache-lake-6.6-${{ matrix.root_impl }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'lake_patches/**') }}
           restore-keys: |
-            ccache-lake-6.6-finasu-
+            ccache-lake-6.6-${{ matrix.root_impl }}-
 
       - name: Download Stock boot.img & init_boot.img
         env:
@@ -133,35 +224,39 @@ jobs:
           fi
           sha256sum "$BOOT_DIR"/*.img
 
-      - name: Resolve Latest FinaSU Release Tag
-        id: finasu_release
+      - name: Resolve Latest Root Release Ref
+        id: root_release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          RESOLVED_REF="$FINASU_REF"
-          if [ -z "$RESOLVED_REF" ] || [ "$RESOLVED_REF" = "latest" ]; then
-            RESOLVED_REF="$(gh release view -R LyraVoid/FinaSU --json tagName -q '.tagName' 2>/dev/null || true)"
+          RESOLVED_REF="$ROOT_REF"
+          if [ -z "$RESOLVED_REF" ] || [ "$RESOLVED_REF" = "latest" ] || [ "$RESOLVED_REF" = "auto" ]; then
+            RESOLVED_REF="$(gh release view -R "$ROOT_REPO_SLUG" --json tagName -q '.tagName' 2>/dev/null || true)"
             if [ -z "$RESOLVED_REF" ]; then
-              RESOLVED_REF="$(gh api repos/LyraVoid/FinaSU/releases/latest --jq '.tag_name' 2>/dev/null || echo 'v2.2.1')"
+              RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}/releases" --jq '.[0].tag_name // empty' 2>/dev/null || true)"
             fi
+            if [ -z "$RESOLVED_REF" ]; then
+              RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}" --jq '.default_branch // empty' 2>/dev/null || true)"
+            fi
+            RESOLVED_REF="${RESOLVED_REF:-$ROOT_FALLBACK_REF}"
           fi
-          echo "FINASU_REF=$RESOLVED_REF" >> "$GITHUB_ENV"
+          echo "ROOT_REF=$RESOLVED_REF" >> "$GITHUB_ENV"
           echo "ref=$RESOLVED_REF" >> "$GITHUB_OUTPUT"
-          echo "Resolved FinaSU ref: $RESOLVED_REF"
+          echo "Resolved ${ROOT_IMPL} (${ROOT_REPO_SLUG}) ref: $RESOLVED_REF"
 
-      - name: Resolve FinaSU Manager APK Signature
-        id: finasu_sig
+      - name: Resolve Root Manager APK Signature
+        id: root_sig
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           SIG_SIZE="0x2cc"
           SIG_HASH="2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
-          mkdir -p "$RUNNER_TEMP/finasu_apk"
-          if gh release download "$FINASU_REF" -R LyraVoid/FinaSU --pattern '*.apk' --dir "$RUNNER_TEMP/finasu_apk" --clobber 2>/dev/null || \
-             gh release download -R LyraVoid/FinaSU --pattern '*.apk' --dir "$RUNNER_TEMP/finasu_apk" --clobber 2>/dev/null; then
-            APK_PATH="$(find "$RUNNER_TEMP/finasu_apk" -name '*.apk' | head -n 1)"
+          mkdir -p "$RUNNER_TEMP/root_apk"
+          if gh release download "$ROOT_REF" -R "$ROOT_REPO_SLUG" --pattern '*.apk' --dir "$RUNNER_TEMP/root_apk" --clobber 2>/dev/null || \
+             gh release download -R "$ROOT_REPO_SLUG" --pattern '*.apk' --dir "$RUNNER_TEMP/root_apk" --clobber 2>/dev/null; then
+            APK_PATH="$(find "$RUNNER_TEMP/root_apk" -name '*.apk' | head -n 1)"
             if [ -n "$APK_PATH" ]; then
               echo "Extracting v2 signature from: $APK_PATH"
               EXTRACTED="$(python3 - "$APK_PATH" <<'PY'
@@ -198,30 +293,37 @@ jobs:
               fi
             fi
           else
-            echo "::warning::Could not download FinaSU APK for $FINASU_REF; using fallback signature."
+            echo "::warning::Could not download APK for ${ROOT_REPO_SLUG}@${ROOT_REF}; using fallback signature."
           fi
-          rm -rf "$RUNNER_TEMP/finasu_apk"
+          rm -rf "$RUNNER_TEMP/root_apk"
           echo "size=$SIG_SIZE" >> "$GITHUB_OUTPUT"
           echo "hash=$SIG_HASH" >> "$GITHUB_OUTPUT"
-          echo "Using FinaSU manager cert size=$SIG_SIZE sha256=$SIG_HASH"
+          echo "Using ${ROOT_IMPL} manager cert size=$SIG_SIZE sha256=$SIG_HASH"
 
-      - name: Integrate FinaSU, SUSFS, and WildKernels Patches
+      - name: Integrate Root Impl, SUSFS, and Extra Patches
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x lake_patches/setup_finasu_susfs.sh
-          EXT_DIR="$RUNNER_TEMP/kernel_ext" \
-          META_FILE="$RUNNER_TEMP/versions.env" \
-          FINASU_REF="$FINASU_REF" \
+          EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}" \
+          META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env" \
+          ROOT_IMPL="$ROOT_IMPL" \
+          ROOT_URL="$ROOT_URL" \
+          ROOT_REPO_SLUG="$ROOT_REPO_SLUG" \
+          ROOT_REF="$ROOT_REF" \
           SUSFS_REF="$SUSFS_REF" \
+          WILDKERNELS_REF="$WILDKERNELS_REF" \
           APPLY_WILDKERNELS_UNICODE_FIX="$APPLY_WILDKERNELS_UNICODE_FIX" \
           APPLY_WILDKERNELS_HIDE_ADB="$APPLY_WILDKERNELS_HIDE_ADB" \
+          APPLY_NOMOUNT="$APPLY_NOMOUNT" \
+          APPLY_BASEBAND_GUARD="$APPLY_BASEBAND_GUARD" \
+          FETCH_DROIDSPACES="$FETCH_DROIDSPACES" \
           ./lake_patches/setup_finasu_susfs.sh
 
       - name: Generate and Configure Kernel Config
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"
+          OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           mkdir -p "$OUT"
           make O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CC="ccache clang" LD=ld.lld AR=llvm-ar NM=llvm-nm \
@@ -273,11 +375,11 @@ jobs:
 
       - name: Install UAPI Headers & Build Kernel Images
         env:
-          SIG_SIZE: ${{ steps.finasu_sig.outputs.size }}
-          SIG_HASH: ${{ steps.finasu_sig.outputs.hash }}
+          SIG_SIZE: ${{ steps.root_sig.outputs.size }}
+          SIG_HASH: ${{ steps.root_sig.outputs.hash }}
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"
+          OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           MAKE_ARGS=(
             O="$OUT"
             ARCH=arm64
@@ -308,7 +410,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"
+          OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           PKG="$RUNNER_TEMP/artifacts"
           BOOT_WORK="$RUNNER_TEMP/boot_repack"
           BOOT_SRC="$RUNNER_TEMP/stock_boot/boot.img"
@@ -349,16 +451,17 @@ jobs:
       - name: Package AnyKernel3 Flashable Zip
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"
+          OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           PKG="$RUNNER_TEMP/artifacts"
           AK3_DIR="$RUNNER_TEMP/anykernel3"
+          META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env"
           mkdir -p "$PKG"
 
           git clone --depth=1 --branch "$ANYKERNEL_REF" "$ANYKERNEL_REPO" "$AK3_DIR"
           AK3_COMMIT="$(git -C "$AK3_DIR" rev-parse --short HEAD)"
-          echo "AK3_REPO=$ANYKERNEL_REPO" >> "$RUNNER_TEMP/versions.env"
-          echo "AK3_REF=$ANYKERNEL_REF" >> "$RUNNER_TEMP/versions.env"
-          echo "AK3_COMMIT=$AK3_COMMIT" >> "$RUNNER_TEMP/versions.env"
+          echo "AK3_REPO=$ANYKERNEL_REPO" >> "$META_FILE"
+          echo "AK3_REF=$ANYKERNEL_REF" >> "$META_FILE"
+          echo "AK3_COMMIT=$AK3_COMMIT" >> "$META_FILE"
 
           rm -rf "$AK3_DIR/.git" "$AK3_DIR/Image" "$AK3_DIR/Image.gz" "$AK3_DIR/Image.lz4" "$AK3_DIR/dtb" "$AK3_DIR/dtbo.img" "$AK3_DIR/boot.img"
 
@@ -371,19 +474,20 @@ jobs:
           cp "$KERNEL_IMG" "$AK3_DIR/"
 
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
-          ZIP_NAME="AnyKernel3-lake-pond-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
+          ZIP_NAME="AnyKernel3-lake-pond-${{ matrix.root_impl }}-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
 
           (
             cd "$AK3_DIR"
             zip -r9 "$PKG/$ZIP_NAME" . -x '*.git*'
           )
-          echo "ANYKERNEL_ZIP=$ZIP_NAME" >> "$RUNNER_TEMP/versions.env"
+          echo "ANYKERNEL_ZIP=$ZIP_NAME" >> "$META_FILE"
 
       - name: Verify Build & Package Artifacts
         run: |
           set -euo pipefail
-          OUT="$RUNNER_TEMP/out"
+          OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           PKG="$RUNNER_TEMP/artifacts"
+          META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env"
           mkdir -p "$PKG"
 
           for sym in susfs_init susfs_add_sus_type susfs_add_sus_avd_allowed_by_type; do
@@ -398,21 +502,25 @@ jobs:
           [ -f "$OUT/Module.symvers" ] && cp "$OUT/Module.symvers" "$PKG/" || true
           [ -f "$OUT/vmlinux.symvers" ] && cp "$OUT/vmlinux.symvers" "$PKG/" || true
 
-          source "$RUNNER_TEMP/versions.env"
+          source "$META_FILE"
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
+            echo "Root impl: ${{ matrix.root_impl }}"
             echo "Kernel release: $KERNEL_RELEASE"
             echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG"
             echo "Patched boot.img: boot.img (repacked with new kernel via magiskboot)"
             echo "AnyKernel3: $AK3_REPO ($AK3_REF @ $AK3_COMMIT)"
             echo "Flashable zip: $ANYKERNEL_ZIP"
-            echo "FinaSU: $FINASU_REF ($FINASU_COMMIT)"
-            echo "FinaSU manager cert size: ${{ steps.finasu_sig.outputs.size }}"
-            echo "FinaSU manager cert sha256: ${{ steps.finasu_sig.outputs.hash }}"
+            echo "Root source: ${ROOT_IMPL:-${{ matrix.root_impl }}} ($ROOT_REF @ $ROOT_COMMIT)"
+            echo "Manager cert size: ${{ steps.root_sig.outputs.size }}"
+            echo "Manager cert sha256: ${{ steps.root_sig.outputs.hash }}"
             echo "SUSFS: $SUSFS_VERSION ($SUSFS_REF @ $SUSFS_COMMIT)"
             echo "WildKernels kernel_patches: $WILDKERNELS_REF @ $WILDKERNELS_COMMIT"
             echo "  unicode_bypass_fix_6.1+.patch: $APPLY_WILDKERNELS_UNICODE_FIX"
             echo "  hide_adb_jdwp_sockets.patch: $APPLY_WILDKERNELS_HIDE_ADB"
+            echo "NoMount: $NOMOUNT_REF @ $NOMOUNT_COMMIT (enabled=$APPLY_NOMOUNT)"
+            echo "Baseband-guard: $BASEBAND_GUARD_REF @ $BASEBAND_GUARD_COMMIT (enabled=$APPLY_BASEBAND_GUARD)"
+            echo "Droidspaces-OSS: $DROIDSPACES_REF @ $DROIDSPACES_COMMIT (fetched=$FETCH_DROIDSPACES)"
             echo ""
             echo "SHA256SUMS:"
             (
@@ -424,7 +532,7 @@ jobs:
           } | tee "$PKG/BUILD_INFO.txt"
 
           {
-            echo "### Build Summary (lake/pond GKI 6.6 + FinaSU + SUSFS)"
+            echo "### Build Summary (lake/pond GKI 6.6 - ${{ matrix.root_impl }} + SUSFS)"
             echo '```'
             cat "$PKG/BUILD_INFO.txt"
             echo '```'
@@ -435,6 +543,6 @@ jobs:
       - name: Upload Kernel Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: lake-pond-finasu-susfs-kernel
+          name: lake-pond-${{ matrix.artifact_suffix }}-susfs-kernel
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
