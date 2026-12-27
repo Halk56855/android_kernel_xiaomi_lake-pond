@@ -132,21 +132,38 @@ resolve_latest_susfs_ref() {
     encoded_path="$(printf '%s' "$SUSFS_PROJECT_PATH" | sed 's|/|%2F|g')"
 
     if command -v curl >/dev/null 2>&1; then
-        local branch
-        branch="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?per_page=100" 2>/dev/null \
-            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-            | grep -E 'android15-6\.6|gki.*6\.6' \
-            | sort -r | head -n 1 || true)"
+        local branches_json branch
+        branches_json="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?per_page=100" 2>/dev/null || true)"
+
+        if [ -n "$branches_json" ] && command -v python3 >/dev/null 2>&1; then
+            branch="$(python3 - "$branches_json" <<'PY'
+import json, re, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(0)
+names = [b.get("name", "") for b in data if isinstance(b, dict)]
+preferred = [n for n in names if re.search(r"gki-android15-6\.6|android15-6\.6", n)]
+if preferred:
+    preferred.sort(key=lambda s: (0 if s == "gki-android15-6.6" else 1, s))
+    print(preferred[-1])
+PY
+)"
+            if [ -n "$branch" ]; then
+                echo "$branch"
+                return
+            fi
+        fi
+    fi
+
+    if git ls-remote --heads "$SUSFS_URL" "refs/heads/*6.6*" 2>/dev/null | grep -q .; then
+        branch="$(git ls-remote --heads "$SUSFS_URL" "refs/heads/*6.6*" \
+            | awk '{print $2}' \
+            | sed 's#refs/heads/##' \
+            | sort \
+            | tail -n 1 || true)"
         if [ -n "$branch" ]; then
             echo "$branch"
-            return
-        fi
-
-        local tag
-        tag="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/tags?per_page=1" 2>/dev/null \
-            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
-        if [ -n "$tag" ]; then
-            echo "$tag"
             return
         fi
     fi
@@ -222,6 +239,13 @@ SUSFS_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
 echo "SUSFS commit: $SUSFS_COMMIT"
 
 SUSFS_PATCH="$(find_susfs_patch "$SUSFS_DIR")"
+if [ -z "$SUSFS_PATCH" ] && [ "$SUSFS_REF" != "gki-android15-6.6" ]; then
+    echo "::warning::No 6.6 patch in SUSFS ref '${SUSFS_REF}', retrying with gki-android15-6.6"
+    SUSFS_REF="gki-android15-6.6"
+    clone_ref "$SUSFS_URL" "$SUSFS_REF" "$SUSFS_DIR"
+    SUSFS_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
+    SUSFS_PATCH="$(find_susfs_patch "$SUSFS_DIR")"
+fi
 [ -n "$SUSFS_PATCH" ] && [ -f "$SUSFS_PATCH" ] || { echo "ERROR: Missing SUSFS patch for 6.6 in $SUSFS_DIR/kernel_patches" >&2; exit 1; }
 echo "Using SUSFS patch: $SUSFS_PATCH"
 
