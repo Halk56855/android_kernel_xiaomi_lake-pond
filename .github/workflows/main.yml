@@ -1,4 +1,4 @@
-name: Build Lake/Pond Kernel (FinaSU + SUSFS + OC) by halk56855
+name: Build Lake/Pond Kernel (FinaSU Latest + SUSFS + OC) by halk56855
 
 permissions:
   contents: read
@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       finasu_ref:
-        description: "FinaSU git tag/branch/commit"
+        description: "FinaSU ref ('latest' to auto-resolve latest release/tag, or a specific tag/branch/commit)"
         required: false
-        default: "v2.1.1"
+        default: "latest"
         type: string
       susfs_ref:
         description: "simonpunk/susfs4ksu git branch/commit"
@@ -81,12 +81,12 @@ on:
 
 jobs:
   build:
-    name: Build arm64 GKI 6.6 Kernel (FinaSU + SUSFS)
+    name: Build arm64 GKI 6.6 Kernel (FinaSU Latest + SUSFS)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
     env:
-      FINASU_REF: ${{ github.event.inputs.finasu_ref || 'v2.1.1' }}
+      FINASU_REF_INPUT: ${{ github.event.inputs.finasu_ref || 'latest' }}
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
       ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
@@ -110,6 +110,27 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Resolve Latest FinaSU Ref
+        id: resolve_finasu
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REF="$FINASU_REF_INPUT"
+          if [ -z "$REF" ] || [ "$REF" = "latest" ]; then
+            RESOLVED="$(gh release view -R LyraVoid/FinaSU --json tagName -q '.tagName' 2>/dev/null || true)"
+            if [ -z "$RESOLVED" ]; then
+              RESOLVED="$(git ls-remote --tags --sort='-v:refname' https://github.com/LyraVoid/FinaSU.git 'refs/tags/v*' 2>/dev/null | head -n 1 | sed 's#.*refs/tags/##; s#\^{}##' || true)"
+            fi
+            if [ -z "$RESOLVED" ]; then
+              RESOLVED="main"
+            fi
+            REF="$RESOLVED"
+          fi
+          echo "FINASU_REF=$REF" >> "$GITHUB_ENV"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "Resolved FinaSU ref: $REF"
 
       - name: Install Build Dependencies & Clang 18
         run: |
@@ -139,7 +160,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
-          key: ccache-lake-6.6-finasu-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'lake_patches/**') }}-${{ env.ENABLE_OC }}-${{ env.CPU_BIG_HZ }}-${{ env.CPU_LITTLE_HZ }}-${{ env.GPU_KHZ }}
+          key: ccache-lake-6.6-finasu-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'lake_patches/**') }}-${{ env.FINASU_REF }}-${{ env.ENABLE_OC }}-${{ env.CPU_BIG_HZ }}-${{ env.CPU_LITTLE_HZ }}-${{ env.GPU_KHZ }}
           restore-keys: |
             ccache-lake-6.6-finasu-
 
@@ -214,7 +235,7 @@ jobs:
               fi
             fi
           else
-            echo "::warning::Could not download FinaSU APK for $FINASU_REF; using verified v2.1.1 signature."
+            echo "::warning::Could not download latest FinaSU APK for $FINASU_REF; using fallback signature."
           fi
           rm -rf "$RUNNER_TEMP/finasu_apk"
           echo "size=$SIG_SIZE" >> "$GITHUB_OUTPUT"
@@ -506,7 +527,7 @@ jobs:
           } | tee "$PKG/BUILD_INFO.txt"
 
           {
-            echo "### Build Summary (lake/pond GKI 6.6 + FinaSU + SUSFS)"
+            echo "### Build Summary (lake/pond GKI 6.6 + FinaSU Latest + SUSFS)"
             echo '```'
             cat "$PKG/BUILD_INFO.txt"
             echo '```'
