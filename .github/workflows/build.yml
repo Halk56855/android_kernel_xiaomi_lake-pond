@@ -5,18 +5,15 @@ permissions:
 
 on:
   push:
-    branches:
-      - main
-      - finasu-susfs
   pull_request:
-    branches:
-      - main
+  schedule:
+    - cron: "0 3 * * 0"
   workflow_dispatch:
     inputs:
       finasu_ref:
-        description: "FinaSU git tag/branch/commit"
+        description: "FinaSU git tag/branch/commit (leave 'latest' for auto)"
         required: false
-        default: "v2.1.1"
+        default: "latest"
         type: string
       susfs_ref:
         description: "simonpunk/susfs4ksu git branch/commit"
@@ -61,7 +58,7 @@ jobs:
     timeout-minutes: 90
 
     env:
-      FINASU_REF: ${{ github.event.inputs.finasu_ref || 'v2.1.1' }}
+      FINASU_REF: ${{ github.event.inputs.finasu_ref || 'latest' }}
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
       ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
@@ -136,6 +133,23 @@ jobs:
           fi
           sha256sum "$BOOT_DIR"/*.img
 
+      - name: Resolve Latest FinaSU Release Tag
+        id: finasu_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RESOLVED_REF="$FINASU_REF"
+          if [ -z "$RESOLVED_REF" ] || [ "$RESOLVED_REF" = "latest" ]; then
+            RESOLVED_REF="$(gh release view -R LyraVoid/FinaSU --json tagName -q '.tagName' 2>/dev/null || true)"
+            if [ -z "$RESOLVED_REF" ]; then
+              RESOLVED_REF="$(gh api repos/LyraVoid/FinaSU/releases/latest --jq '.tag_name' 2>/dev/null || echo 'v2.2.1')"
+            fi
+          fi
+          echo "FINASU_REF=$RESOLVED_REF" >> "$GITHUB_ENV"
+          echo "ref=$RESOLVED_REF" >> "$GITHUB_OUTPUT"
+          echo "Resolved FinaSU ref: $RESOLVED_REF"
+
       - name: Resolve FinaSU Manager APK Signature
         id: finasu_sig
         env:
@@ -145,8 +159,8 @@ jobs:
           SIG_SIZE="0x2cc"
           SIG_HASH="2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
           mkdir -p "$RUNNER_TEMP/finasu_apk"
-          if gh release download "$FINASU_REF" -R LyraVoid/FinaSU --pattern '*release.apk' --dir "$RUNNER_TEMP/finasu_apk" --clobber 2>/dev/null || \
-             gh release download -R LyraVoid/FinaSU --pattern '*release.apk' --dir "$RUNNER_TEMP/finasu_apk" --clobber 2>/dev/null; then
+          if gh release download "$FINASU_REF" -R LyraVoid/FinaSU --pattern '*.apk' --dir "$RUNNER_TEMP/finasu_apk" --clobber 2>/dev/null || \
+             gh release download -R LyraVoid/FinaSU --pattern '*.apk' --dir "$RUNNER_TEMP/finasu_apk" --clobber 2>/dev/null; then
             APK_PATH="$(find "$RUNNER_TEMP/finasu_apk" -name '*.apk' | head -n 1)"
             if [ -n "$APK_PATH" ]; then
               echo "Extracting v2 signature from: $APK_PATH"
@@ -184,7 +198,7 @@ jobs:
               fi
             fi
           else
-            echo "::warning::Could not download FinaSU APK for $FINASU_REF; using verified v2.1.1 signature."
+            echo "::warning::Could not download FinaSU APK for $FINASU_REF; using fallback signature."
           fi
           rm -rf "$RUNNER_TEMP/finasu_apk"
           echo "size=$SIG_SIZE" >> "$GITHUB_OUTPUT"
@@ -298,7 +312,6 @@ jobs:
           BOOT_SRC="$RUNNER_TEMP/stock_boot/boot.img"
           mkdir -p "$BOOT_WORK" "$PKG"
 
-          # Download x86_64 magiskboot from latest Magisk release
           MAGISK_TMP="$RUNNER_TEMP/magisk_dl"
           mkdir -p "$MAGISK_TMP"
           gh release download -R topjohnwu/Magisk --pattern 'Magisk-*.apk' --dir "$MAGISK_TMP" --clobber
@@ -311,7 +324,6 @@ jobs:
           cd "$BOOT_WORK"
           ./magiskboot unpack "$BOOT_SRC"
 
-          # Match the kernel format expected by the unpacked stock boot.img
           if [ -f kernel ]; then
             if file kernel | grep -qi "gzip"; then
               echo "Stock kernel is gzip-compressed -> using Image.gz"
