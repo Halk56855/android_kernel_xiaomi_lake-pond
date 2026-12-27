@@ -4,52 +4,126 @@ set -euo pipefail
 KERNEL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXT_DIR="${EXT_DIR:-$(dirname "$KERNEL_DIR")/_kernel_ext}"
 
-FINASU_URL="${FINASU_URL:-https://github.com/LyraVoid/FinaSU.git}"
-FINASU_REPO_SLUG="${FINASU_REPO_SLUG:-LyraVoid/FinaSU}"
-FINASU_REF="${FINASU_REF:-latest}"
+ROOT_IMPL="${ROOT_IMPL:-finasu}"
+ROOT_REF="${ROOT_REF:-${FINASU_REF:-latest}}"
+ROOT_URL="${ROOT_URL:-${FINASU_URL:-}}"
+ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-${FINASU_REPO_SLUG:-}}"
+ROOT_FALLBACK_REF="${ROOT_FALLBACK_REF:-main}"
+
+case "$ROOT_IMPL" in
+    finasu)
+        ROOT_URL="${ROOT_URL:-https://github.com/LyraVoid/FinaSU.git}"
+        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-LyraVoid/FinaSU}"
+        ROOT_FALLBACK_REF="v2.2.1"
+        ;;
+    kernelsu)
+        ROOT_URL="${ROOT_URL:-https://github.com/tiann/KernelSU.git}"
+        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-tiann/KernelSU}"
+        ROOT_FALLBACK_REF="main"
+        ;;
+    kernelsu-next)
+        ROOT_URL="${ROOT_URL:-https://github.com/KernelSU-Next/KernelSU-Next.git}"
+        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-KernelSU-Next/KernelSU-Next}"
+        ROOT_FALLBACK_REF="next"
+        ;;
+    bakasu)
+        ROOT_URL="${ROOT_URL:-https://github.com/Bakasu-Project/BakaSU.git}"
+        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-Bakasu-Project/BakaSU}"
+        ROOT_FALLBACK_REF="main"
+        ;;
+    suki-su-ultra)
+        ROOT_URL="${ROOT_URL:-https://github.com/SukiSU-Ultra/SukiSU-Ultra.git}"
+        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-SukiSU-Ultra/SukiSU-Ultra}"
+        ROOT_FALLBACK_REF="main"
+        ;;
+    kowsu)
+        ROOT_URL="${ROOT_URL:-https://github.com/KowSU/KowSU.git}"
+        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-KowSU/KowSU}"
+        ROOT_FALLBACK_REF="main"
+        ;;
+    *)
+        echo "ERROR: Unsupported ROOT_IMPL='$ROOT_IMPL'" >&2
+        exit 1
+        ;;
+esac
 
 SUSFS_URL="${SUSFS_URL:-https://gitlab.com/simonpunk/susfs4ksu.git}"
 SUSFS_PROJECT_PATH="${SUSFS_PROJECT_PATH:-simonpunk/susfs4ksu}"
 SUSFS_REF="${SUSFS_REF:-latest}"
 
 WILDKERNELS_URL="${WILDKERNELS_URL:-https://github.com/WildKernels/kernel_patches.git}"
-WILDKERNELS_REF="${WILDKERNELS_REF:-main}"
+WILDKERNELS_REPO_SLUG="${WILDKERNELS_REPO_SLUG:-WildKernels/kernel_patches}"
+WILDKERNELS_REF="${WILDKERNELS_REF:-latest}"
 APPLY_WILDKERNELS_UNICODE_FIX="${APPLY_WILDKERNELS_UNICODE_FIX:-1}"
 APPLY_WILDKERNELS_HIDE_ADB="${APPLY_WILDKERNELS_HIDE_ADB:-0}"
+
+NOMOUNT_URL="${NOMOUNT_URL:-https://github.com/maxsteeel/nomount.git}"
+NOMOUNT_REPO_SLUG="${NOMOUNT_REPO_SLUG:-maxsteeel/nomount}"
+NOMOUNT_REF="${NOMOUNT_REF:-latest}"
+APPLY_NOMOUNT="${APPLY_NOMOUNT:-0}"
+
+BASEBAND_GUARD_URL="${BASEBAND_GUARD_URL:-https://github.com/vc-teahouse/Baseband-guard.git}"
+BASEBAND_GUARD_REPO_SLUG="${BASEBAND_GUARD_REPO_SLUG:-vc-teahouse/Baseband-guard}"
+BASEBAND_GUARD_REF="${BASEBAND_GUARD_REF:-latest}"
+APPLY_BASEBAND_GUARD="${APPLY_BASEBAND_GUARD:-0}"
+
+DROIDSPACES_URL="${DROIDSPACES_URL:-https://github.com/ravindu644/Droidspaces-OSS.git}"
+DROIDSPACES_REPO_SLUG="${DROIDSPACES_REPO_SLUG:-ravindu644/Droidspaces-OSS}"
+DROIDSPACES_REF="${DROIDSPACES_REF:-latest}"
+FETCH_DROIDSPACES="${FETCH_DROIDSPACES:-0}"
+
 CONFIG_PATH="${CONFIG_PATH:-}"
 
 cd "$KERNEL_DIR"
 mkdir -p "$EXT_DIR"
 
-resolve_latest_github_tag() {
+gh_auth_header() {
+    if [ -n "${GH_TOKEN:-}" ]; then
+        printf -- '-H\0Authorization: Bearer %s\0' "${GH_TOKEN}"
+    elif [ -n "${GITHUB_TOKEN:-}" ]; then
+        printf -- '-H\0Authorization: Bearer %s\0' "${GITHUB_TOKEN}"
+    fi
+}
+
+resolve_latest_github_ref() {
     local repo_slug="$1"
     local fallback="$2"
-    local tag=""
+    local ref=""
 
     if command -v gh >/dev/null 2>&1; then
-        tag="$(gh release view -R "$repo_slug" --json tagName -q '.tagName' 2>/dev/null || true)"
+        ref="$(gh release view -R "$repo_slug" --json tagName -q '.tagName' 2>/dev/null || true)"
+        if [ -z "$ref" ]; then
+            ref="$(gh api "repos/${repo_slug}/releases" --jq '.[0].tag_name // empty' 2>/dev/null || true)"
+        fi
+        if [ -z "$ref" ]; then
+            ref="$(gh api "repos/${repo_slug}" --jq '.default_branch // empty' 2>/dev/null || true)"
+        fi
     fi
 
-    if [ -z "$tag" ] && command -v curl >/dev/null 2>&1; then
-        local auth_header=()
-        if [ -n "${GH_TOKEN:-}" ]; then
-            auth_header=(-H "Authorization: Bearer ${GH_TOKEN}")
-        elif [ -n "${GITHUB_TOKEN:-}" ]; then
-            auth_header=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-        fi
+    if [ -z "$ref" ] && command -v curl >/dev/null 2>&1; then
+        local -a auth=()
+        while IFS= read -r -d '' item; do
+            auth+=("$item")
+        done < <(gh_auth_header)
 
-        tag="$(curl -fsSL "${auth_header[@]}" \
+        ref="$(curl -fsSL "${auth[@]}" \
             "https://api.github.com/repos/${repo_slug}/releases/latest" 2>/dev/null \
             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
 
-        if [ -z "$tag" ]; then
-            tag="$(curl -fsSL "${auth_header[@]}" \
+        if [ -z "$ref" ]; then
+            ref="$(curl -fsSL "${auth[@]}" \
                 "https://api.github.com/repos/${repo_slug}/releases?per_page=1" 2>/dev/null \
                 | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
         fi
+
+        if [ -z "$ref" ]; then
+            ref="$(curl -fsSL "${auth[@]}" \
+                "https://api.github.com/repos/${repo_slug}" 2>/dev/null \
+                | sed -n 's/.*"default_branch"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+        fi
     fi
 
-    echo "${tag:-$fallback}"
+    echo "${ref:-$fallback}"
 }
 
 resolve_latest_susfs_ref() {
@@ -58,20 +132,21 @@ resolve_latest_susfs_ref() {
     encoded_path="$(printf '%s' "$SUSFS_PROJECT_PATH" | sed 's|/|%2F|g')"
 
     if command -v curl >/dev/null 2>&1; then
-        local tag
-        tag="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/releases?per_page=5" 2>/dev/null \
-            | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
-        if [ -n "$tag" ]; then
-            echo "$tag"
-            return
-        fi
-
         local branch
-        branch="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?per_page=50" 2>/dev/null \
-            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*android15-6\.6[^"]*\)".*/\1/p' \
+        branch="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?per_page=100" 2>/dev/null \
+            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+            | grep -E 'android15-6\.6|gki.*6\.6' \
             | sort -r | head -n 1 || true)"
         if [ -n "$branch" ]; then
             echo "$branch"
+            return
+        fi
+
+        local tag
+        tag="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/tags?per_page=1" 2>/dev/null \
+            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+        if [ -n "$tag" ]; then
+            echo "$tag"
             return
         fi
     fi
@@ -116,17 +191,24 @@ if [ -f "$KERNEL_DIR/android/abi_gki_protected_exports_aarch64" ]; then
     rm -f "$KERNEL_DIR/android/abi_gki_protected_exports_aarch64"
 fi
 
-FINASU_REQUESTED_REF="$FINASU_REF"
-if [ -z "$FINASU_REF" ] || [ "$FINASU_REF" = "latest" ] || [ "$FINASU_REF" = "auto" ]; then
-    FINASU_REF="$(resolve_latest_github_tag "$FINASU_REPO_SLUG" "v2.2.1")"
+ROOT_REQUESTED_REF="$ROOT_REF"
+if [ -z "$ROOT_REF" ] || [ "$ROOT_REF" = "latest" ] || [ "$ROOT_REF" = "auto" ]; then
+    ROOT_REF="$(resolve_latest_github_ref "$ROOT_REPO_SLUG" "$ROOT_FALLBACK_REF")"
 fi
 
-echo "=== [2/6] Setting up FinaSU (requested=${FINASU_REQUESTED_REF} -> resolved=${FINASU_REF}) ==="
-FINASU_DIR="$KERNEL_DIR/FinaSU"
-clone_ref "$FINASU_URL" "$FINASU_REF" "$FINASU_DIR"
-FINASU_COMMIT="$(git -C "$FINASU_DIR" rev-parse HEAD)"
-echo "FinaSU commit: $FINASU_COMMIT"
-sh "$FINASU_DIR/kernel/setup.sh" --dir "$FINASU_DIR"
+echo "=== [2/6] Setting up ${ROOT_IMPL} (requested=${ROOT_REQUESTED_REF} -> resolved=${ROOT_REF}) ==="
+ROOT_SRC_DIR="$KERNEL_DIR/RootImpl"
+rm -rf "$KERNEL_DIR/FinaSU" "$ROOT_SRC_DIR"
+clone_ref "$ROOT_URL" "$ROOT_REF" "$ROOT_SRC_DIR"
+ROOT_COMMIT="$(git -C "$ROOT_SRC_DIR" rev-parse HEAD)"
+echo "${ROOT_IMPL} commit: $ROOT_COMMIT"
+
+if [ -f "$ROOT_SRC_DIR/kernel/setup.sh" ]; then
+    sh "$ROOT_SRC_DIR/kernel/setup.sh" --dir "$ROOT_SRC_DIR"
+else
+    echo "ERROR: Missing $ROOT_SRC_DIR/kernel/setup.sh for ${ROOT_IMPL}" >&2
+    exit 1
+fi
 
 SUSFS_REQUESTED_REF="$SUSFS_REF"
 if [ -z "$SUSFS_REF" ] || [ "$SUSFS_REF" = "latest" ] || [ "$SUSFS_REF" = "auto" ]; then
@@ -151,14 +233,19 @@ SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$KERNEL_DIR/include/linux/sus
 echo "SUSFS version: $SUSFS_VERSION"
 
 PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
-if [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
+if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
     if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
-        echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${FINASU_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
+        echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${ROOT_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
         exit 1
     fi
 fi
 
-echo "=== [4/6] Optional WildKernels kernel_patches (${WILDKERNELS_REF}) ==="
+WILDKERNELS_REQUESTED_REF="$WILDKERNELS_REF"
+if [ -z "$WILDKERNELS_REF" ] || [ "$WILDKERNELS_REF" = "latest" ] || [ "$WILDKERNELS_REF" = "auto" ]; then
+    WILDKERNELS_REF="$(resolve_latest_github_ref "$WILDKERNELS_REPO_SLUG" "main")"
+fi
+
+echo "=== [4/6] Optional WildKernels kernel_patches (requested=${WILDKERNELS_REQUESTED_REF} -> resolved=${WILDKERNELS_REF}) ==="
 WILDKERNELS_COMMIT="skipped"
 if [ "$APPLY_WILDKERNELS_UNICODE_FIX" = "1" ] || [ "$APPLY_WILDKERNELS_HIDE_ADB" = "1" ]; then
     WK_DIR="$EXT_DIR/wildkernels_patches"
@@ -179,11 +266,61 @@ if [ "$APPLY_WILDKERNELS_UNICODE_FIX" = "1" ] || [ "$APPLY_WILDKERNELS_HIDE_ADB"
     fi
 fi
 
-echo "=== [5/6] Verifying FinaSU SUSFS Inline entry points ==="
-sh "$FINASU_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_DIR"
+echo "=== [4b/6] Optional extra repos (NoMount, Baseband-guard, Droidspaces-OSS) ==="
+NOMOUNT_COMMIT="skipped"
+if [ "$APPLY_NOMOUNT" = "1" ]; then
+    if [ -z "$NOMOUNT_REF" ] || [ "$NOMOUNT_REF" = "latest" ] || [ "$NOMOUNT_REF" = "auto" ]; then
+        NOMOUNT_REF="$(resolve_latest_github_ref "$NOMOUNT_REPO_SLUG" "main")"
+    fi
+    NM_DIR="$EXT_DIR/nomount"
+    clone_ref "$NOMOUNT_URL" "$NOMOUNT_REF" "$NM_DIR"
+    NOMOUNT_COMMIT="$(git -C "$NM_DIR" rev-parse HEAD)"
+    echo "NoMount commit: $NOMOUNT_COMMIT"
+    if [ -f "$NM_DIR/kernel/setup.sh" ]; then
+        sh "$NM_DIR/kernel/setup.sh" --dir "$NM_DIR"
+    elif [ -d "$NM_DIR/patches" ]; then
+        for p in "$NM_DIR/patches"/*.patch; do
+            [ -f "$p" ] && patch -p1 --batch --forward < "$p"
+        done
+    fi
+fi
+
+BASEBAND_GUARD_COMMIT="skipped"
+if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
+    if [ -z "$BASEBAND_GUARD_REF" ] || [ "$BASEBAND_GUARD_REF" = "latest" ] || [ "$BASEBAND_GUARD_REF" = "auto" ]; then
+        BASEBAND_GUARD_REF="$(resolve_latest_github_ref "$BASEBAND_GUARD_REPO_SLUG" "main")"
+    fi
+    BB_DIR="$EXT_DIR/baseband_guard"
+    clone_ref "$BASEBAND_GUARD_URL" "$BASEBAND_GUARD_REF" "$BB_DIR"
+    BASEBAND_GUARD_COMMIT="$(git -C "$BB_DIR" rev-parse HEAD)"
+    echo "Baseband-guard commit: $BASEBAND_GUARD_COMMIT"
+    if [ -f "$BB_DIR/setup.sh" ]; then
+        sh "$BB_DIR/setup.sh" "$KERNEL_DIR"
+    else
+        while IFS= read -r -d '' p; do
+            patch -p1 --batch --forward < "$p"
+        done < <(find "$BB_DIR" -maxdepth 3 -type f -name '*.patch' -print0 2>/dev/null || true)
+    fi
+fi
+
+DROIDSPACES_COMMIT="skipped"
+if [ "$FETCH_DROIDSPACES" = "1" ]; then
+    if [ -z "$DROIDSPACES_REF" ] || [ "$DROIDSPACES_REF" = "latest" ] || [ "$DROIDSPACES_REF" = "auto" ]; then
+        DROIDSPACES_REF="$(resolve_latest_github_ref "$DROIDSPACES_REPO_SLUG" "main")"
+    fi
+    DS_DIR="$EXT_DIR/droidspaces_oss"
+    clone_ref "$DROIDSPACES_URL" "$DROIDSPACES_REF" "$DS_DIR"
+    DROIDSPACES_COMMIT="$(git -C "$DS_DIR" rev-parse HEAD)"
+    echo "Droidspaces-OSS commit: $DROIDSPACES_COMMIT"
+fi
+
+echo "=== [5/6] Verifying SUSFS Inline entry points ==="
+if [ -f "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" ]; then
+    sh "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_DIR"
+fi
 
 if [ -n "$CONFIG_PATH" ]; then
-    echo "=== [6/6] Enabling FinaSU + SUSFS options in $CONFIG_PATH ==="
+    echo "=== [6/6] Enabling KSU + SUSFS options in $CONFIG_PATH ==="
     "$KERNEL_DIR/scripts/config" --file "$CONFIG_PATH" \
         --enable KSU \
         --enable KSU_SUSFS \
@@ -210,8 +347,10 @@ fi
 
 META_FILE="${META_FILE:-$EXT_DIR/versions.env}"
 cat > "$META_FILE" <<EOF
-FINASU_REF=$FINASU_REF
-FINASU_COMMIT=$FINASU_COMMIT
+ROOT_IMPL=$ROOT_IMPL
+ROOT_URL=$ROOT_URL
+ROOT_REF=$ROOT_REF
+ROOT_COMMIT=$ROOT_COMMIT
 SUSFS_REF=$SUSFS_REF
 SUSFS_COMMIT=$SUSFS_COMMIT
 SUSFS_VERSION=$SUSFS_VERSION
@@ -219,5 +358,11 @@ WILDKERNELS_REF=$WILDKERNELS_REF
 WILDKERNELS_COMMIT=$WILDKERNELS_COMMIT
 APPLY_WILDKERNELS_UNICODE_FIX=$APPLY_WILDKERNELS_UNICODE_FIX
 APPLY_WILDKERNELS_HIDE_ADB=$APPLY_WILDKERNELS_HIDE_ADB
+NOMOUNT_REF=$NOMOUNT_REF
+NOMOUNT_COMMIT=$NOMOUNT_COMMIT
+BASEBAND_GUARD_REF=$BASEBAND_GUARD_REF
+BASEBAND_GUARD_COMMIT=$BASEBAND_GUARD_COMMIT
+DROIDSPACES_REF=$DROIDSPACES_REF
+DROIDSPACES_COMMIT=$DROIDSPACES_COMMIT
 EOF
 echo "Wrote metadata to $META_FILE"
