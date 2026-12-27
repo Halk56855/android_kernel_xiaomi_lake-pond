@@ -165,6 +165,7 @@ jobs:
   build:
     name: Build arm64 GKI 6.6 (${{ matrix.root_impl }})
     needs: prepare
+    if: needs.prepare.outputs.include != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
