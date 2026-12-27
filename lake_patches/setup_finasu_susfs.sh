@@ -9,7 +9,8 @@ FINASU_REPO_SLUG="${FINASU_REPO_SLUG:-LyraVoid/FinaSU}"
 FINASU_REF="${FINASU_REF:-latest}"
 
 SUSFS_URL="${SUSFS_URL:-https://gitlab.com/simonpunk/susfs4ksu.git}"
-SUSFS_REF="${SUSFS_REF:-gki-android15-6.6}"
+SUSFS_PROJECT_PATH="${SUSFS_PROJECT_PATH:-simonpunk/susfs4ksu}"
+SUSFS_REF="${SUSFS_REF:-latest}"
 
 WILDKERNELS_URL="${WILDKERNELS_URL:-https://github.com/WildKernels/kernel_patches.git}"
 WILDKERNELS_REF="${WILDKERNELS_REF:-main}"
@@ -20,7 +21,7 @@ CONFIG_PATH="${CONFIG_PATH:-}"
 cd "$KERNEL_DIR"
 mkdir -p "$EXT_DIR"
 
-resolve_latest_release_tag() {
+resolve_latest_github_tag() {
     local repo_slug="$1"
     local fallback="$2"
     local tag=""
@@ -37,12 +38,10 @@ resolve_latest_release_tag() {
             auth_header=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
         fi
 
-        # 1) Official latest release endpoint
         tag="$(curl -fsSL "${auth_header[@]}" \
             "https://api.github.com/repos/${repo_slug}/releases/latest" 2>/dev/null \
             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
 
-        # 2) Fallback to newest release/pre-release in releases list
         if [ -z "$tag" ]; then
             tag="$(curl -fsSL "${auth_header[@]}" \
                 "https://api.github.com/repos/${repo_slug}/releases?per_page=1" 2>/dev/null \
@@ -50,11 +49,34 @@ resolve_latest_release_tag() {
         fi
     fi
 
-    if [ -n "$tag" ]; then
-        echo "$tag"
-    else
-        echo "$fallback"
+    echo "${tag:-$fallback}"
+}
+
+resolve_latest_susfs_ref() {
+    local fallback="gki-android15-6.6"
+    local encoded_path
+    encoded_path="$(printf '%s' "$SUSFS_PROJECT_PATH" | sed 's|/|%2F|g')"
+
+    if command -v curl >/dev/null 2>&1; then
+        # Try newest release tag first, then gki-android15-6.6 branches
+        local tag
+        tag="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/releases?per_page=1" 2>/dev/null \
+            | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+        if [ -n "$tag" ]; then
+            echo "$tag"
+            return
+        fi
+
+        local branch
+        branch="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?search=android15-6.6" 2>/dev/null \
+            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+        if [ -n "$branch" ]; then
+            echo "$branch"
+            return
+        fi
     fi
+
+    echo "$fallback"
 }
 
 clone_ref() {
@@ -69,11 +91,26 @@ clone_ref() {
     fi
 }
 
+find_susfs_patch() {
+    local susfs_dir="$1"
+    local candidates=(
+        "$susfs_dir/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch"
+        "$susfs_dir/kernel_patches/50_add_susfs_in_gki-android15-6.6.diff"
+    )
+    local p
+    for p in "${candidates[@]}"; do
+        if [ -f "$p" ]; then
+            echo "$p"
+            return
+        fi
+    done
+
+    find "$susfs_dir/kernel_patches" -maxdepth 2 -type f \( -name '*android15*6.6*.patch' -o -name '*6.6*.patch' \) | head -n 1 || true
+}
+
 echo "=== [1/6] Applying lake/pond base patches ==="
 python3 "$KERNEL_DIR/lake_patches/apply_patches.py" "$KERNEL_DIR"
 
-# Standard GKI SUSFS step: remove protected exports list so vendor modules (e.g. Wi-Fi)
-# are not blocked from loading against modified GKI symbols.
 if [ -f "$KERNEL_DIR/android/abi_gki_protected_exports_aarch64" ]; then
     echo "Removing android/abi_gki_protected_exports_aarch64"
     rm -f "$KERNEL_DIR/android/abi_gki_protected_exports_aarch64"
@@ -81,7 +118,7 @@ fi
 
 FINASU_REQUESTED_REF="$FINASU_REF"
 if [ -z "$FINASU_REF" ] || [ "$FINASU_REF" = "latest" ] || [ "$FINASU_REF" = "auto" ]; then
-    FINASU_REF="$(resolve_latest_release_tag "$FINASU_REPO_SLUG" "v2.2.1")"
+    FINASU_REF="$(resolve_latest_github_tag "$FINASU_REPO_SLUG" "v2.2.1")"
 fi
 
 echo "=== [2/6] Setting up FinaSU (requested=${FINASU_REQUESTED_REF} -> resolved=${FINASU_REF}) ==="
@@ -91,14 +128,20 @@ FINASU_COMMIT="$(git -C "$FINASU_DIR" rev-parse HEAD)"
 echo "FinaSU commit: $FINASU_COMMIT"
 sh "$FINASU_DIR/kernel/setup.sh" --dir "$FINASU_DIR"
 
-echo "=== [3/6] Applying SUSFS (${SUSFS_REF}) ==="
+SUSFS_REQUESTED_REF="$SUSFS_REF"
+if [ -z "$SUSFS_REF" ] || [ "$SUSFS_REF" = "latest" ] || [ "$SUSFS_REF" = "auto" ]; then
+    SUSFS_REF="$(resolve_latest_susfs_ref)"
+fi
+
+echo "=== [3/6] Applying SUSFS (requested=${SUSFS_REQUESTED_REF} -> resolved=${SUSFS_REF}) ==="
 SUSFS_DIR="$EXT_DIR/susfs4ksu"
 clone_ref "$SUSFS_URL" "$SUSFS_REF" "$SUSFS_DIR"
 SUSFS_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
 echo "SUSFS commit: $SUSFS_COMMIT"
 
-SUSFS_PATCH="$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch"
-[ -f "$SUSFS_PATCH" ] || { echo "ERROR: Missing $SUSFS_PATCH" >&2; exit 1; }
+SUSFS_PATCH="$(find_susfs_patch "$SUSFS_DIR")"
+[ -n "$SUSFS_PATCH" ] && [ -f "$SUSFS_PATCH" ] || { echo "ERROR: Missing SUSFS patch for 6.6 in $SUSFS_DIR/kernel_patches" >&2; exit 1; }
+echo "Using SUSFS patch: $SUSFS_PATCH"
 
 patch -p1 --batch --forward < "$SUSFS_PATCH"
 cp -a "$SUSFS_DIR/kernel_patches/fs/." "$KERNEL_DIR/fs/"
@@ -107,12 +150,10 @@ cp -a "$SUSFS_DIR/kernel_patches/include/linux/." "$KERNEL_DIR/include/linux/"
 SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$KERNEL_DIR/include/linux/susfs.h" | awk '{print $3}' | tr -d '"')"
 echo "SUSFS version: $SUSFS_VERSION"
 
-# Compatibility check for FinaSU releases referencing susfs_is_fuse_dirent_sus_path
 PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
 if [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
     if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
-        echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU but missing from SUSFS tree." >&2
-        echo "Update SUSFS_REF to a version with FUSE dirent sus_path support instead of stubbing path_hide.c." >&2
+        echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${FINASU_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
         exit 1
     fi
 fi
@@ -167,7 +208,6 @@ if [ -n "$CONFIG_PATH" ]; then
         --disable LOCALVERSION_AUTO
 fi
 
-# Save metadata for the CI summary if running in GitHub Actions or when META_FILE is set
 META_FILE="${META_FILE:-$EXT_DIR/versions.env}"
 cat > "$META_FILE" <<EOF
 FINASU_REF=$FINASU_REF
