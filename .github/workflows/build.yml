@@ -95,48 +95,83 @@ on:
         type: boolean
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.make_matrix.outputs.include }}
+    steps:
+      - id: make_matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SELECTED_IMPL: ${{ inputs.root_impl }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          items = [
+              {
+                  "root_impl": "finasu",
+                  "root_repo_slug": "LyraVoid/FinaSU",
+                  "root_url": "https://github.com/LyraVoid/FinaSU.git",
+                  "root_fallback_ref": "v2.2.1",
+                  "artifact_suffix": "finasu",
+              },
+              {
+                  "root_impl": "kernelsu",
+                  "root_repo_slug": "tiann/KernelSU",
+                  "root_url": "https://github.com/tiann/KernelSU.git",
+                  "root_fallback_ref": "main",
+                  "artifact_suffix": "kernelsu",
+              },
+              {
+                  "root_impl": "kernelsu-next",
+                  "root_repo_slug": "KernelSU-Next/KernelSU-Next",
+                  "root_url": "https://github.com/KernelSU-Next/KernelSU-Next.git",
+                  "root_fallback_ref": "next",
+                  "artifact_suffix": "kernelsu-next",
+              },
+              {
+                  "root_impl": "bakasu",
+                  "root_repo_slug": "Bakasu-Project/BakaSU",
+                  "root_url": "https://github.com/Bakasu-Project/BakaSU.git",
+                  "root_fallback_ref": "main",
+                  "artifact_suffix": "bakasu",
+              },
+              {
+                  "root_impl": "suki-su-ultra",
+                  "root_repo_slug": "SukiSU-Ultra/SukiSU-Ultra",
+                  "root_url": "https://github.com/SukiSU-Ultra/SukiSU-Ultra.git",
+                  "root_fallback_ref": "main",
+                  "artifact_suffix": "suki-su-ultra",
+              },
+              {
+                  "root_impl": "kowsu",
+                  "root_repo_slug": "KowSU/KowSU",
+                  "root_url": "https://github.com/KowSU/KowSU.git",
+                  "root_fallback_ref": "main",
+                  "artifact_suffix": "kowsu",
+              },
+          ]
+
+          event = os.environ.get("EVENT_NAME", "")
+          selected = os.environ.get("SELECTED_IMPL", "all")
+          if event == "workflow_dispatch" and selected and selected != "all":
+              items = [x for x in items if x["root_impl"] == selected]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"include={json.dumps(items)}\n")
+          PY
+
   build:
     name: Build arm64 GKI 6.6 (${{ matrix.root_impl }})
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - root_impl: finasu
-            root_repo_slug: LyraVoid/FinaSU
-            root_url: https://github.com/LyraVoid/FinaSU.git
-            root_fallback_ref: v2.2.1
-            artifact_suffix: finasu
-          - root_impl: kernelsu
-            root_repo_slug: tiann/KernelSU
-            root_url: https://github.com/tiann/KernelSU.git
-            root_fallback_ref: main
-            artifact_suffix: kernelsu
-          - root_impl: kernelsu-next
-            root_repo_slug: KernelSU-Next/KernelSU-Next
-            root_url: https://github.com/KernelSU-Next/KernelSU-Next.git
-            root_fallback_ref: next
-            artifact_suffix: kernelsu-next
-          - root_impl: bakasu
-            root_repo_slug: Bakasu-Project/BakaSU
-            root_url: https://github.com/Bakasu-Project/BakaSU.git
-            root_fallback_ref: main
-            artifact_suffix: bakasu
-          - root_impl: suki-su-ultra
-            root_repo_slug: SukiSU-Ultra/SukiSU-Ultra
-            root_url: https://github.com/SukiSU-Ultra/SukiSU-Ultra.git
-            root_fallback_ref: main
-            artifact_suffix: suki-su-ultra
-          - root_impl: kowsu
-            root_repo_slug: KowSU/KowSU
-            root_url: https://github.com/KowSU/KowSU.git
-            root_fallback_ref: main
-            artifact_suffix: kowsu
-
-    if: >-
-      ${{ github.event_name != 'workflow_dispatch' || inputs.root_impl == 'all' || inputs.root_impl == matrix.root_impl }}
+        include: ${{ fromJson(needs.prepare.outputs.include) }}
 
     env:
       ROOT_IMPL: ${{ matrix.root_impl }}
