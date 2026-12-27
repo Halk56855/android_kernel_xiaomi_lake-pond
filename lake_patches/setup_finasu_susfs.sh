@@ -58,9 +58,8 @@ resolve_latest_susfs_ref() {
     encoded_path="$(printf '%s' "$SUSFS_PROJECT_PATH" | sed 's|/|%2F|g')"
 
     if command -v curl >/dev/null 2>&1; then
-        # Try newest release tag first, then gki-android15-6.6 branches
         local tag
-        tag="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/releases?per_page=1" 2>/dev/null \
+        tag="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/releases?per_page=5" 2>/dev/null \
             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
         if [ -n "$tag" ]; then
             echo "$tag"
@@ -68,8 +67,9 @@ resolve_latest_susfs_ref() {
         fi
 
         local branch
-        branch="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?search=android15-6.6" 2>/dev/null \
-            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+        branch="$(curl -fsSL "https://gitlab.com/api/v4/projects/${encoded_path}/repository/branches?per_page=50" 2>/dev/null \
+            | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*android15-6\.6[^"]*\)".*/\1/p' \
+            | sort -r | head -n 1 || true)"
         if [ -n "$branch" ]; then
             echo "$branch"
             return
