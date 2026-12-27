@@ -107,27 +107,13 @@ cp -a "$SUSFS_DIR/kernel_patches/include/linux/." "$KERNEL_DIR/include/linux/"
 SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$KERNEL_DIR/include/linux/susfs.h" | awk '{print $3}' | tr -d '"')"
 echo "SUSFS version: $SUSFS_VERSION"
 
-# Compatibility guard for newer FinaSU releases referencing susfs_is_fuse_dirent_sus_path
+# Compatibility check for FinaSU releases referencing susfs_is_fuse_dirent_sus_path
 PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
 if [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
     if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
-        echo "WARNING: susfs_is_fuse_dirent_sus_path not found in SUSFS tree; adding fallback stub."
-        python3 - "$PATH_HIDE_C" <<'PY'
-import sys
-from pathlib import Path
-
-p = Path(sys.argv[1])
-text = p.read_text(encoding="utf-8")
-marker = "__FINASU_SUSFS_FUSE_DIRENT_STUB__"
-if marker not in text:
-    stub = (
-        f"\n#ifndef {marker}\n"
-        f"#define {marker}\n"
-        "static __maybe_unused bool susfs_is_fuse_dirent_sus_path(void *a, ...) { return false; }\n"
-        "#endif\n"
-    )
-    p.write_text(stub + text, encoding="utf-8")
-PY
+        echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU but missing from SUSFS tree." >&2
+        echo "Update SUSFS_REF to a version with FUSE dirent sus_path support instead of stubbing path_hide.c." >&2
+        exit 1
     fi
 fi
 
