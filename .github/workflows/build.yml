@@ -5,23 +5,20 @@ permissions:
 
 on:
   push:
-    branches:
-      - main
-      - finasu-susfs
   pull_request:
-    branches:
-      - main
+  schedule:
+    - cron: "0 3 * * 0"
   workflow_dispatch:
     inputs:
       finasu_ref:
-        description: "FinaSU git tag/branch/commit (leave 'latest' to auto-resolve latest release)"
+        description: "FinaSU git tag/branch/commit (leave 'latest' for auto)"
         required: false
         default: "latest"
         type: string
       susfs_ref:
-        description: "simonpunk/susfs4ksu git branch/commit"
+        description: "simonpunk/susfs4ksu git branch/tag/commit (leave 'latest' for auto)"
         required: false
-        default: "gki-android15-6.6"
+        default: "latest"
         type: string
       anykernel_repo:
         description: "AnyKernel3 git repository URL"
@@ -62,7 +59,7 @@ jobs:
 
     env:
       FINASU_REF: ${{ github.event.inputs.finasu_ref || 'latest' }}
-      SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
+      SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'latest' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
       ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
       BOOT_RELEASE_REPO: ${{ github.event.inputs.boot_release_repo || 'Halk56855/android_kernel_xiaomi_lake-pond' }}
@@ -146,7 +143,7 @@ jobs:
           if [ -z "$RESOLVED_REF" ] || [ "$RESOLVED_REF" = "latest" ]; then
             RESOLVED_REF="$(gh release view -R LyraVoid/FinaSU --json tagName -q '.tagName' 2>/dev/null || true)"
             if [ -z "$RESOLVED_REF" ]; then
-              RESOLVED_REF="$(gh api repos/LyraVoid/FinaSU/releases/latest --jq '.tag_name' 2>/dev/null || echo 'main')"
+              RESOLVED_REF="$(gh api repos/LyraVoid/FinaSU/releases/latest --jq '.tag_name' 2>/dev/null || echo 'v2.2.1')"
             fi
           fi
           echo "FINASU_REF=$RESOLVED_REF" >> "$GITHUB_ENV"
@@ -209,6 +206,8 @@ jobs:
           echo "Using FinaSU manager cert size=$SIG_SIZE sha256=$SIG_HASH"
 
       - name: Integrate FinaSU, SUSFS, and WildKernels Patches
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x lake_patches/setup_finasu_susfs.sh
           EXT_DIR="$RUNNER_TEMP/kernel_ext" \
