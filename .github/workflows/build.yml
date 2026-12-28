@@ -405,10 +405,37 @@ jobs:
           clone_ref "$ROOT_URL" "$SAFE_ROOT_REF" "$EXT_DIR/root"
           ROOT_COMMIT="$(git -C "$EXT_DIR/root" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
 
+          KSU_SRC=""
           if [ -d "$EXT_DIR/root/kernel" ]; then
+            KSU_SRC="$EXT_DIR/root/kernel"
+          elif [ -d "$EXT_DIR/root/drivers/kernelsu" ]; then
+            KSU_SRC="$EXT_DIR/root/drivers/kernelsu"
+          fi
+
+          if [ -n "$KSU_SRC" ]; then
             rm -rf drivers/kernelsu
-            cp -r "$EXT_DIR/root/kernel" drivers/kernelsu
+            cp -r "$KSU_SRC" drivers/kernelsu
             grep -q 'drivers/kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+
+            KCONFIG_REL=""
+            if [ -f "drivers/kernelsu/Kconfig" ]; then
+              KCONFIG_REL="drivers/kernelsu/Kconfig"
+            else
+              FOUND_KCONFIG="$(find drivers/kernelsu -maxdepth 3 -name 'Kconfig*' | head -n 1 || true)"
+              [ -n "$FOUND_KCONFIG" ] && KCONFIG_REL="$FOUND_KCONFIG"
+            fi
+
+            if [ -n "$KCONFIG_REL" ]; then
+              grep -q "$KCONFIG_REL" drivers/Kconfig || echo "source \"$KCONFIG_REL\"" >> drivers/Kconfig
+              echo "Linked Kconfig: $KCONFIG_REL"
+              grep -E 'config (KSU|KSU_SUSFS)' "$KCONFIG_REL" || true
+            else
+              echo "::warning::No Kconfig found under drivers/kernelsu"
+              find "$EXT_DIR/root" -maxdepth 3 -name 'Kconfig*' || true
+            fi
+          else
+            echo "::warning::Could not locate kernel directory inside $EXT_DIR/root"
+            ls -la "$EXT_DIR/root" || true
           fi
 
           # 2. SUSFS (gitlab simonpunk/susfs4ksu)
@@ -534,6 +561,9 @@ jobs:
             --enable OVERLAY_FS \
             --enable HEADERS_INSTALL \
             --disable LOCALVERSION_AUTO
+
+          echo "=== KSU symbols before olddefconfig ==="
+          grep -E "^#? ?CONFIG_KSU" "$OUT/.config" || true
 
           make O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CC="ccache clang" LD=ld.lld AR=llvm-ar NM=llvm-nm \
