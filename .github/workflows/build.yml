@@ -240,7 +240,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}
-          key: ccache-lake-6.6-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'arch/arm64/configs/finasu*.config', 'lake_patches/**') }}
+          key: ccache-lake-6.6-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'arch/arm64/configs/finasu*.config') }}
           restore-keys: |
             ccache-lake-6.6-${{ matrix.root_impl }}-
 
@@ -343,25 +343,119 @@ jobs:
           echo "hash=$SIG_HASH" >> "$GITHUB_OUTPUT"
           echo "Using ${ROOT_IMPL} manager cert size=$SIG_SIZE sha256=$SIG_HASH"
 
-      - name: Integrate Root Impl, SUSFS, and Extra Patches
+      - name: Integrate Root Impl, SUSFS, and Extra Patches (Inline, no external script)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          chmod +x lake_patches/setup_finasu_susfs.sh
-          EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}" \
-          META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env" \
-          ROOT_IMPL="$ROOT_IMPL" \
-          ROOT_URL="$ROOT_URL" \
-          ROOT_REPO_SLUG="$ROOT_REPO_SLUG" \
-          ROOT_REF="$ROOT_REF" \
-          SUSFS_REF="$SUSFS_REF" \
-          WILDKERNELS_REF="$WILDKERNELS_REF" \
-          APPLY_WILDKERNELS_UNICODE_FIX="$APPLY_WILDKERNELS_UNICODE_FIX" \
-          APPLY_WILDKERNELS_HIDE_ADB="$APPLY_WILDKERNELS_HIDE_ADB" \
-          APPLY_NOMOUNT="$APPLY_NOMOUNT" \
-          APPLY_BASEBAND_GUARD="$APPLY_BASEBAND_GUARD" \
-          FETCH_DROIDSPACES="$FETCH_DROIDSPACES" \
-          ./lake_patches/setup_finasu_susfs.sh
+          set -euo pipefail
+          EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}"
+          META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env"
+          rm -rf "$EXT_DIR"
+          mkdir -p "$EXT_DIR" "$RUNNER_TEMP/artifacts"
+
+          clone_ref() {
+            local repo="$1" ref="$2" dest="$3"
+            if [ -n "$ref" ] && [ "$ref" != "latest" ] && [ "$ref" != "auto" ]; then
+              git clone --depth=1 --branch "$ref" "$repo" "$dest" 2>/dev/null || {
+                git clone --depth=1 "$repo" "$dest"
+                git -C "$dest" checkout --detach "$ref" 2>/dev/null || true
+              }
+            else
+              git clone --depth=1 "$repo" "$dest"
+            fi
+          }
+
+          # 1. Root source (FinaSU / KernelSU / etc.)
+          clone_ref "$ROOT_URL" "$ROOT_REF" "$EXT_DIR/root"
+          ROOT_COMMIT="$(git -C "$EXT_DIR/root" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+
+          if [ -d "$EXT_DIR/root/kernel" ]; then
+            rm -rf drivers/kernelsu
+            cp -r "$EXT_DIR/root/kernel" drivers/kernelsu
+            grep -q 'drivers/kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
+          fi
+
+          # 2. SUSFS (gitlab simonpunk/susfs4ksu)
+          SUSFS_REF_EFFECTIVE="$SUSFS_REF"
+          if [ -z "$SUSFS_REF_EFFECTIVE" ] || [ "$SUSFS_REF_EFFECTIVE" = "latest" ] || [ "$SUSFS_REF_EFFECTIVE" = "auto" ]; then
+            SUSFS_REF_EFFECTIVE="gki-android15-6.6-dev"
+          fi
+          SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
+          SUSFS_COMMIT="unknown"
+          SUSFS_VERSION="unknown"
+          if clone_ref "$SUSFS_REPO" "$SUSFS_REF_EFFECTIVE" "$EXT_DIR/susfs" 2>/dev/null; then
+            SUSFS_COMMIT="$(git -C "$EXT_DIR/susfs" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+            if [ -f "$EXT_DIR/susfs/kernel_patches/include/linux/susfs.h" ]; then
+              cp -r "$EXT_DIR/susfs/kernel_patches/include/linux/"* include/linux/ 2>/dev/null || true
+              cp -r "$EXT_DIR/susfs/kernel_patches/fs/"* fs/ 2>/dev/null || true
+              SUSFS_VERSION="$(grep -oE 'SUSFS_VERSION[[:space:]]+"[^"]+"' "$EXT_DIR/susfs/kernel_patches/include/linux/susfs.h" 2>/dev/null | head -n 1 | cut -d'"' -f2 || echo 'susfs')"
+            fi
+            for p in "$EXT_DIR/susfs/kernel_patches"/50_add_susfs_in_gki-android15-6.6*.patch; do
+              [ -f "$p" ] && git apply --ignore-whitespace "$p" 2>/dev/null || true
+            done
+          else
+            echo "::warning::SUSFS clone failed for $SUSFS_REF_EFFECTIVE; continuing."
+          fi
+
+          # 3. WildKernels kernel_patches (optional patches)
+          WK_REF_EFFECTIVE="$WILDKERNELS_REF"
+          if [ -z "$WK_REF_EFFECTIVE" ] || [ "$WK_REF_EFFECTIVE" = "latest" ] || [ "$WK_REF_EFFECTIVE" = "auto" ]; then
+            WK_REF_EFFECTIVE="main"
+          fi
+          WILDKERNELS_COMMIT="N/A"
+          if clone_ref "https://github.com/WildKernels/kernel_patches.git" "$WK_REF_EFFECTIVE" "$EXT_DIR/kernel_patches" 2>/dev/null; then
+            WILDKERNELS_COMMIT="$(git -C "$EXT_DIR/kernel_patches" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
+            if [ "$APPLY_WILDKERNELS_UNICODE_FIX" = "1" ] && [ -f "$EXT_DIR/kernel_patches/common/unicode_bypass_fix_6.1+.patch" ]; then
+              git apply --ignore-whitespace "$EXT_DIR/kernel_patches/common/unicode_bypass_fix_6.1+.patch" 2>/dev/null || true
+            fi
+            if [ "$APPLY_WILDKERNELS_HIDE_ADB" = "1" ] && [ -f "$EXT_DIR/kernel_patches/common/hide_adb_jdwp_sockets.patch" ]; then
+              git apply --ignore-whitespace "$EXT_DIR/kernel_patches/common/hide_adb_jdwp_sockets.patch" 2>/dev/null || true
+            fi
+          fi
+
+          # 4. Optional extras metadata
+          NOMOUNT_REF="disabled"
+          NOMOUNT_COMMIT="N/A"
+          if [ "$APPLY_NOMOUNT" = "1" ]; then
+            if clone_ref "https://github.com/maxsteeel/nomount.git" "dev" "$EXT_DIR/nomount" 2>/dev/null; then
+              NOMOUNT_REF="dev"
+              NOMOUNT_COMMIT="$(git -C "$EXT_DIR/nomount" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
+            fi
+          fi
+
+          BASEBAND_GUARD_REF="disabled"
+          BASEBAND_GUARD_COMMIT="N/A"
+          if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
+            if clone_ref "https://github.com/vc-teahouse/Baseband-guard.git" "main" "$EXT_DIR/bbg" 2>/dev/null; then
+              BASEBAND_GUARD_REF="main"
+              BASEBAND_GUARD_COMMIT="$(git -C "$EXT_DIR/bbg" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
+            fi
+          fi
+
+          DROIDSPACES_REF="disabled"
+          DROIDSPACES_COMMIT="N/A"
+          if [ "$FETCH_DROIDSPACES" = "1" ]; then
+            if clone_ref "https://github.com/ravindu644/Droidspaces-OSS.git" "main" "$EXT_DIR/droidspaces" 2>/dev/null; then
+              DROIDSPACES_REF="main"
+              DROIDSPACES_COMMIT="$(git -C "$EXT_DIR/droidspaces" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
+              mkdir -p "$RUNNER_TEMP/artifacts/metadata"
+              cp -r "$EXT_DIR/droidspaces" "$RUNNER_TEMP/artifacts/metadata/Droidspaces-OSS"
+            fi
+          fi
+
+          cat > "$META_FILE" <<EOF
+          ROOT_COMMIT=$ROOT_COMMIT
+          SUSFS_VERSION=$SUSFS_VERSION
+          SUSFS_REF=$SUSFS_REF_EFFECTIVE
+          SUSFS_COMMIT=$SUSFS_COMMIT
+          WILDKERNELS_COMMIT=$WILDKERNELS_COMMIT
+          NOMOUNT_REF=$NOMOUNT_REF
+          NOMOUNT_COMMIT=$NOMOUNT_COMMIT
+          BASEBAND_GUARD_REF=$BASEBAND_GUARD_REF
+          BASEBAND_GUARD_COMMIT=$BASEBAND_GUARD_COMMIT
+          DROIDSPACES_REF=$DROIDSPACES_REF
+          DROIDSPACES_COMMIT=$DROIDSPACES_COMMIT
+          EOF
 
       - name: Generate and Configure Kernel Config
         run: |
@@ -538,7 +632,6 @@ jobs:
           OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           PKG="$RUNNER_TEMP/artifacts"
           META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env"
-          EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}"
           mkdir -p "$PKG"
 
           for sym in susfs_init susfs_add_sus_type susfs_add_sus_avd_allowed_by_type; do
@@ -558,10 +651,6 @@ jobs:
             # shellcheck disable=SC1090
             source "$META_FILE"
             set +a
-          fi
-
-          if [ -z "${WILDKERNELS_COMMIT:-}" ] && [ -d "$EXT_DIR/kernel_patches/.git" ]; then
-            WILDKERNELS_COMMIT="$(git -C "$EXT_DIR/kernel_patches" rev-parse --short HEAD 2>/dev/null || true)"
           fi
 
           ROOT_COMMIT="${ROOT_COMMIT:-unknown}"
