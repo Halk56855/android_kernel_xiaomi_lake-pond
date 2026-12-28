@@ -50,7 +50,13 @@ esac
 SUSFS_URL="${SUSFS_URL:-https://gitlab.com/simonpunk/susfs4ksu.git}"
 SUSFS_PROJECT_PATH="${SUSFS_PROJECT_PATH:-simonpunk/susfs4ksu}"
 SUSFS_REF="${SUSFS_REF:-latest}"
-ALLOW_MISSING_FUSE_SUSFS_HOOK="${ALLOW_MISSING_FUSE_SUSFS_HOOK:-0}"
+
+# افتراضياً 0 لحماية كل المنفذات؛ فعّله لـ finasu فقط عند اختبار البناء مع SUSFS v2.4.0
+if [ "$ROOT_IMPL" = "finasu" ]; then
+    ALLOW_MISSING_FUSE_SUSFS_HOOK="${ALLOW_MISSING_FUSE_SUSFS_HOOK:-1}"
+else
+    ALLOW_MISSING_FUSE_SUSFS_HOOK="0"
+fi
 
 WILDKERNELS_URL="${WILDKERNELS_URL:-https://github.com/WildKernels/kernel_patches.git}"
 WILDKERNELS_REPO_SLUG="${WILDKERNELS_REPO_SLUG:-WildKernels/kernel_patches}"
@@ -75,6 +81,7 @@ FETCH_DROIDSPACES="${FETCH_DROIDSPACES:-0}"
 
 APPLY_FORCE_MODULE_VERSION="${APPLY_FORCE_MODULE_VERSION:-0}"
 CONFIG_PATH="${CONFIG_PATH:-}"
+OUT_DIR="${OUT_DIR:-/home/runner/work/_temp/out-${ROOT_IMPL}}"
 
 cd "$KERNEL_DIR"
 mkdir -p "$EXT_DIR"
@@ -174,8 +181,8 @@ find_susfs_patch() {
 
 apply_compat_fuse_stub() {
     local path_hide_c="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
-    local out_dir="${OUT_DIR:-/home/runner/work/_temp/out-${ROOT_IMPL}}"
 
+    [ "$ROOT_IMPL" = "finasu" ] || return 0
     [ -f "$path_hide_c" ] || return 0
 
     python3 - "$path_hide_c" <<'PY'
@@ -213,14 +220,14 @@ if src != orig:
     print(f"Applied compatibility FUSE stub + hidden init in {p}")
 PY
 
-    rm -f "$out_dir/drivers/kernelsu/feature/path_hide.o" \
-          "$out_dir/drivers/kernelsu/built-in.a" \
-          "$out_dir/drivers/built-in.a" \
-          "$out_dir/built-in.a" \
-          "$out_dir/vmlinux.a" \
-          "$out_dir/vmlinux.o" \
-          "$out_dir/.tmp_vmlinux.btf" \
-          "$out_dir/.btf.vmlinux.bin.o" 2>/dev/null || true
+    rm -f "$OUT_DIR/drivers/kernelsu/feature/path_hide.o" \
+          "$OUT_DIR/drivers/kernelsu/built-in.a" \
+          "$OUT_DIR/drivers/built-in.a" \
+          "$OUT_DIR/built-in.a" \
+          "$OUT_DIR/vmlinux.a" \
+          "$OUT_DIR/vmlinux.o" \
+          "$OUT_DIR/.tmp_vmlinux.btf" \
+          "$OUT_DIR/.btf.vmlinux.bin.o" 2>/dev/null || true
 }
 
 apply_force_module_version() {
@@ -350,4 +357,5 @@ SUSFS_REF=$SUSFS_REF
 SUSFS_COMMIT=$SUSFS_COMMIT
 SUSFS_VERSION=$SUSFS_VERSION
 ALLOW_MISSING_FUSE_SUSFS_HOOK=$ALLOW_MISSING_FUSE_SUSFS_HOOK
+OUT_DIR=$OUT_DIR
 EOF
