@@ -62,7 +62,7 @@ on:
         default: "https://github.com/Halk56855/AnyKernel3.git"
         type: string
       anykernel_ref:
-        description: "AnyKernel3 branch/tag/commit (e.g. Redmi-14c or A04)"
+        description: "AnyKernel3 branch/tag/commit (e.g. Redmi-14c)"
         required: false
         default: "Redmi-14c"
         type: string
@@ -183,6 +183,7 @@ jobs:
         include: ${{ fromJson(needs.prepare.outputs.include) }}
 
     env:
+      GIT_TERMINAL_PROMPT: "0"
       ROOT_IMPL: ${{ matrix.root_impl }}
       SELINUX_MODE: ${{ github.event.inputs.selinux_mode || 'enforcing' }}
       ROOT_REPO_SLUG: ${{ (github.event_name == 'workflow_dispatch' && inputs.root_impl != 'all' && inputs.root_repo_slug != '') && inputs.root_repo_slug || matrix.root_repo_slug }}
@@ -273,17 +274,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+
+          is_valid_ref() {
+            local v="${1:-}"
+            [ -n "$v" ] || return 1
+            case "$v" in
+              *"{"*|*"}"*|*"Not Found"*|*"documentation_url"*|*"status"*|latest|auto)
+                return 1
+                ;;
+            esac
+            [[ "$v" =~ ^[A-Za-z0-9._/-]+$ ]]
+          }
+
           RESOLVED_REF="$ROOT_REF"
-          if [ -z "$RESOLVED_REF" ] || [ "$RESOLVED_REF" = "latest" ] || [ "$RESOLVED_REF" = "auto" ]; then
+          if ! is_valid_ref "$RESOLVED_REF"; then
             RESOLVED_REF="$(gh release view -R "$ROOT_REPO_SLUG" --json tagName -q '.tagName' 2>/dev/null || true)"
-            if [ -z "$RESOLVED_REF" ]; then
-              RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}/releases" --jq '.[0].tag_name // empty' 2>/dev/null || true)"
-            fi
-            if [ -z "$RESOLVED_REF" ]; then
-              RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}" --jq '.default_branch // empty' 2>/dev/null || true)"
-            fi
-            RESOLVED_REF="${RESOLVED_REF:-$ROOT_FALLBACK_REF}"
           fi
+          if ! is_valid_ref "$RESOLVED_REF"; then
+            RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}/releases" --jq '.[0].tag_name // empty' 2>/dev/null || true)"
+          fi
+          if ! is_valid_ref "$RESOLVED_REF"; then
+            RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}" --jq '.default_branch // empty' 2>/dev/null || true)"
+          fi
+          if ! is_valid_ref "$RESOLVED_REF"; then
+            RESOLVED_REF="$ROOT_FALLBACK_REF"
+          fi
+
           echo "ROOT_REF=$RESOLVED_REF" >> "$GITHUB_ENV"
           echo "ref=$RESOLVED_REF" >> "$GITHUB_OUTPUT"
           echo "Resolved ${ROOT_IMPL} (${ROOT_REPO_SLUG}) ref: $RESOLVED_REF"
@@ -346,6 +362,7 @@ jobs:
       - name: Integrate Root Impl, SUSFS, and Extra Patches (Inline, no external script)
         env:
           GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
           EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}"
@@ -353,20 +370,39 @@ jobs:
           rm -rf "$EXT_DIR"
           mkdir -p "$EXT_DIR" "$RUNNER_TEMP/artifacts"
 
+          is_valid_ref() {
+            local v="${1:-}"
+            [ -n "$v" ] || return 1
+            case "$v" in
+              *"{"*|*"}"*|*"Not Found"*|*"documentation_url"*|*"status"*|latest|auto)
+                return 1
+                ;;
+            esac
+            [[ "$v" =~ ^[A-Za-z0-9._/-]+$ ]]
+          }
+
           clone_ref() {
             local repo="$1" ref="$2" dest="$3"
-            if [ -n "$ref" ] && [ "$ref" != "latest" ] && [ "$ref" != "auto" ]; then
-              git clone --depth=1 --branch "$ref" "$repo" "$dest" 2>/dev/null || {
-                git clone --depth=1 "$repo" "$dest"
-                git -C "$dest" checkout --detach "$ref" 2>/dev/null || true
-              }
+            if is_valid_ref "$ref"; then
+              if git clone --depth=1 --branch "$ref" "$repo" "$dest"; then
+                return 0
+              fi
+              rm -rf "$dest"
+              git clone --depth=1 "$repo" "$dest"
+              git -C "$dest" checkout --detach "$ref"
             else
               git clone --depth=1 "$repo" "$dest"
             fi
           }
 
-          # 1. Root source (FinaSU / KernelSU / etc.)
-          clone_ref "$ROOT_URL" "$ROOT_REF" "$EXT_DIR/root"
+          SAFE_ROOT_REF="$ROOT_REF"
+          if ! is_valid_ref "$SAFE_ROOT_REF"; then
+            echo "::warning::Invalid ROOT_REF detected; falling back to ${ROOT_FALLBACK_REF}"
+            SAFE_ROOT_REF="$ROOT_FALLBACK_REF"
+          fi
+
+          # 1. Root source (FinaSU / BakaSU / KernelSU / etc.)
+          clone_ref "$ROOT_URL" "$SAFE_ROOT_REF" "$EXT_DIR/root"
           ROOT_COMMIT="$(git -C "$EXT_DIR/root" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
 
           if [ -d "$EXT_DIR/root/kernel" ]; then
@@ -377,7 +413,7 @@ jobs:
 
           # 2. SUSFS (gitlab simonpunk/susfs4ksu)
           SUSFS_REF_EFFECTIVE="$SUSFS_REF"
-          if [ -z "$SUSFS_REF_EFFECTIVE" ] || [ "$SUSFS_REF_EFFECTIVE" = "latest" ] || [ "$SUSFS_REF_EFFECTIVE" = "auto" ]; then
+          if ! is_valid_ref "$SUSFS_REF_EFFECTIVE"; then
             SUSFS_REF_EFFECTIVE="gki-android15-6.6-dev"
           fi
           SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
@@ -399,7 +435,7 @@ jobs:
 
           # 3. WildKernels kernel_patches (optional patches)
           WK_REF_EFFECTIVE="$WILDKERNELS_REF"
-          if [ -z "$WK_REF_EFFECTIVE" ] || [ "$WK_REF_EFFECTIVE" = "latest" ] || [ "$WK_REF_EFFECTIVE" = "auto" ]; then
+          if ! is_valid_ref "$WK_REF_EFFECTIVE"; then
             WK_REF_EFFECTIVE="main"
           fi
           WILDKERNELS_COMMIT="N/A"
