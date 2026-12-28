@@ -73,6 +73,8 @@ DROIDSPACES_REPO_SLUG="${DROIDSPACES_REPO_SLUG:-ravindu644/Droidspaces-OSS}"
 DROIDSPACES_REF="${DROIDSPACES_REF:-latest}"
 FETCH_DROIDSPACES="${FETCH_DROIDSPACES:-0}"
 
+APPLY_FORCE_MODULE_VERSION="${APPLY_FORCE_MODULE_VERSION:-0}"
+
 CONFIG_PATH="${CONFIG_PATH:-}"
 
 cd "$KERNEL_DIR"
@@ -201,12 +203,47 @@ find_susfs_patch() {
     find "$susfs_dir/kernel_patches" -maxdepth 2 -type f \( -name '*android15*6.6*.patch' -o -name '*6.6*.patch' \) | head -n 1 || true
 }
 
+apply_force_module_version() {
+    local mod_c="$KERNEL_DIR/kernel/module.c"
+    [ -f "$mod_c" ] || { echo "::warning::kernel/module.c not found; skipping force module version patch."; return 0; }
+
+    if grep -q "but ignore" "$mod_c"; then
+        echo "Force module version patch already present in kernel/module.c"
+        return 0
+    fi
+
+    python3 - "$mod_c" <<'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+
+old_block = '''\t\tpr_warn("%s: disagrees about version of symbol %s\\n",
+\t\t\t info->name, symname);
+\t\treturn 0;'''
+
+new_block = '''\t\tpr_warn("%s: disagrees about version of symbol %s, but ignore...\\n",
+\t\t\t info->name, symname);'''
+
+if old_block in src:
+    p.write_text(src.replace(old_block, new_block, 1), encoding="utf-8")
+    print("Applied force module version override to kernel/module.c")
+else:
+    print("::warning::Could not locate exact check_version block in kernel/module.c; skipped.")
+PY
+}
+
 echo "=== [1/6] Applying lake/pond base patches ==="
 python3 "$KERNEL_DIR/lake_patches/apply_patches.py" "$KERNEL_DIR"
 
 if [ -f "$KERNEL_DIR/android/abi_gki_protected_exports_aarch64" ]; then
     echo "Removing android/abi_gki_protected_exports_aarch64"
     rm -f "$KERNEL_DIR/android/abi_gki_protected_exports_aarch64"
+fi
+
+if [ "$APPLY_FORCE_MODULE_VERSION" = "1" ]; then
+    echo "=== [1b/6] Applying force module version (2476d26) ==="
+    apply_force_module_version
 fi
 
 ROOT_REQUESTED_REF="$ROOT_REF"
@@ -299,14 +336,20 @@ echo "=== [4b/6] Optional extra repos (NoMount, Baseband-guard, Droidspaces-OSS)
 NOMOUNT_COMMIT="skipped"
 if [ "$APPLY_NOMOUNT" = "1" ]; then
     if [ -z "$NOMOUNT_REF" ] || [ "$NOMOUNT_REF" = "latest" ] || [ "$NOMOUNT_REF" = "auto" ]; then
-        NOMOUNT_REF="$(resolve_latest_github_ref "$NOMOUNT_REPO_SLUG" "main")"
+        NOMOUNT_REF="$(resolve_latest_github_ref "$NOMOUNT_REPO_SLUG" "master")"
     fi
     NM_DIR="$EXT_DIR/nomount"
     clone_ref "$NOMOUNT_URL" "$NOMOUNT_REF" "$NM_DIR"
     NOMOUNT_COMMIT="$(git -C "$NM_DIR" rev-parse HEAD)"
     echo "NoMount commit: $NOMOUNT_COMMIT"
     if [ -f "$NM_DIR/kernel/setup.sh" ]; then
-        sh "$NM_DIR/kernel/setup.sh" --dir "$NM_DIR"
+        if ! (cd "$KERNEL_DIR" && sh "$NM_DIR/kernel/setup.sh"); then
+            echo "::warning::NoMount setup.sh returned non-zero (likely internal git checkout bug); falling back to direct copy if fs/nomount exists."
+            if [ -d "$NM_DIR/kernel/fs/nomount" ]; then
+                mkdir -p "$KERNEL_DIR/fs/nomount"
+                cp -a "$NM_DIR/kernel/fs/nomount/." "$KERNEL_DIR/fs/nomount/"
+            fi
+        fi
     elif [ -d "$NM_DIR/patches" ]; then
         for p in "$NM_DIR/patches"/*.patch; do
             [ -f "$p" ] && patch -p1 --batch --forward < "$p"
@@ -324,7 +367,10 @@ if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
     BASEBAND_GUARD_COMMIT="$(git -C "$BB_DIR" rev-parse HEAD)"
     echo "Baseband-guard commit: $BASEBAND_GUARD_COMMIT"
     if [ -f "$BB_DIR/setup.sh" ]; then
-        sh "$BB_DIR/setup.sh" "$KERNEL_DIR"
+        (cd "$KERNEL_DIR" && sh "$BB_DIR/setup.sh")
+    elif [ -f "$BB_DIR/baseband_guard.c" ]; then
+        mkdir -p "$KERNEL_DIR/security/baseband_guard"
+        cp -a "$BB_DIR/." "$KERNEL_DIR/security/baseband_guard/"
     else
         while IFS= read -r -d '' p; do
             patch -p1 --batch --forward < "$p"
@@ -394,5 +440,6 @@ BASEBAND_GUARD_REF=$BASEBAND_GUARD_REF
 BASEBAND_GUARD_COMMIT=$BASEBAND_GUARD_COMMIT
 DROIDSPACES_REF=$DROIDSPACES_REF
 DROIDSPACES_COMMIT=$DROIDSPACES_COMMIT
+APPLY_FORCE_MODULE_VERSION=$APPLY_FORCE_MODULE_VERSION
 EOF
 echo "Wrote metadata to $META_FILE"
