@@ -23,6 +23,14 @@ on:
           - bakasu
           - suki-su-ultra
           - kowsu
+      selinux_mode:
+        description: "SELinux config fragment from arch/arm64/configs"
+        required: false
+        default: "enforcing"
+        type: choice
+        options:
+          - enforcing
+          - permissive
       root_ref:
         description: "Root git tag/branch/commit (leave 'latest' for auto)"
         required: false
@@ -163,7 +171,7 @@ jobs:
           PY
 
   build:
-    name: Build arm64 GKI 6.6 (${{ matrix.root_impl }})
+    name: Build arm64 GKI 6.6 (${{ matrix.root_impl }} - ${{ inputs.selinux_mode || 'enforcing' }})
     needs: prepare
     if: needs.prepare.outputs.include != '[]'
     runs-on: ubuntu-24.04
@@ -176,6 +184,7 @@ jobs:
 
     env:
       ROOT_IMPL: ${{ matrix.root_impl }}
+      SELINUX_MODE: ${{ github.event.inputs.selinux_mode || 'enforcing' }}
       ROOT_REPO_SLUG: ${{ (github.event_name == 'workflow_dispatch' && inputs.root_impl != 'all' && inputs.root_repo_slug != '') && inputs.root_repo_slug || matrix.root_repo_slug }}
       ROOT_URL: ${{ (github.event_name == 'workflow_dispatch' && inputs.root_impl != 'all' && inputs.root_url != '') && inputs.root_url || matrix.root_url }}
       ROOT_FALLBACK_REF: ${{ matrix.root_fallback_ref }}
@@ -225,13 +234,13 @@ jobs:
           done
           echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/clang/bin/clang" --version
-          echo "CCACHE_DIR=$RUNNER_TEMP/ccache-${{ matrix.root_impl }}" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache-${{ matrix.root_impl }}-${SELINUX_MODE}" >> "$GITHUB_ENV"
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ccache-${{ matrix.root_impl }}
-          key: ccache-lake-6.6-${{ matrix.root_impl }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'lake_patches/**') }}
+          path: ${{ runner.temp }}/ccache-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}
+          key: ccache-lake-6.6-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'arch/arm64/configs/finasu*.config', 'lake_patches/**') }}
           restore-keys: |
             ccache-lake-6.6-${{ matrix.root_impl }}-
 
@@ -366,6 +375,13 @@ jobs:
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
             lake_defconfig
 
+          FRAG_FILE="arch/arm64/configs/finasu.config"
+          if [ "$SELINUX_MODE" = "permissive" ] && [ -f "arch/arm64/configs/finasu-permissive.config" ]; then
+            FRAG_FILE="arch/arm64/configs/finasu-permissive.config"
+          fi
+          echo "Applying config fragment: $FRAG_FILE"
+          scripts/kconfig/merge_config.sh -m -O "$OUT" "$OUT/.config" "$FRAG_FILE"
+
           scripts/config --file "$OUT/.config" \
             --enable KSU \
             --enable KSU_SUSFS \
@@ -396,8 +412,8 @@ jobs:
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
             olddefconfig
 
-          echo "=== Verified KSU/SUSFS config flags ==="
-          grep -E "^CONFIG_(KSU|LOCALVERSION|KPROBES|KALLSYMS_ALL|OVERLAY_FS|EXT4_FS|HEADERS_INSTALL)" "$OUT/.config"
+          echo "=== Verified KSU/SUSFS/SELinux config flags ==="
+          grep -E "^CONFIG_(KSU|LOCALVERSION|KPROBES|KALLSYMS_ALL|OVERLAY_FS|EXT4_FS|HEADERS_INSTALL|SECURITY_SELINUX_DEVELOP)" "$OUT/.config"
 
           for opt in \
             CONFIG_KSU=y \
@@ -508,7 +524,7 @@ jobs:
           cp "$KERNEL_IMG" "$AK3_DIR/"
 
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
-          ZIP_NAME="AnyKernel3-lake-pond-${{ matrix.root_impl }}-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
+          ZIP_NAME="AnyKernel3-lake-pond-${{ matrix.root_impl }}-${SELINUX_MODE}-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
 
           (
             cd "$AK3_DIR"
@@ -562,6 +578,7 @@ jobs:
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
             echo "Root impl: ${{ matrix.root_impl }}"
+            echo "SELinux mode: $SELINUX_MODE"
             echo "Kernel release: $KERNEL_RELEASE"
             echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG"
             echo "Patched boot.img: boot.img (repacked with new kernel via magiskboot)"
@@ -588,7 +605,7 @@ jobs:
           } | tee "$PKG/BUILD_INFO.txt"
 
           {
-            echo "### Build Summary (lake/pond GKI 6.6 - ${{ matrix.root_impl }} + SUSFS)"
+            echo "### Build Summary (lake/pond GKI 6.6 - ${{ matrix.root_impl }} / $SELINUX_MODE + SUSFS)"
             echo '```'
             cat "$PKG/BUILD_INFO.txt"
             echo '```'
@@ -599,6 +616,6 @@ jobs:
       - name: Upload Kernel Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: lake-pond-${{ matrix.artifact_suffix }}-susfs-kernel
+          name: lake-pond-${{ matrix.artifact_suffix }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-susfs-kernel
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
