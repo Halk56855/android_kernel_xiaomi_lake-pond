@@ -386,9 +386,11 @@ jobs:
             CONFIG_KSU=y \
             CONFIG_KSU_SUSFS=y \
             CONFIG_KSU_HOOK_SUSFS_INLINE=y \
-            CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y; do
+            CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y \
+            CONFIG_BBG=y; do
             grep -qx "$opt" "$OUT/.config" || { echo "ERROR: Missing $opt in .config" >&2; exit 1; }
           done
+          grep -q '^CONFIG_LSM=".*baseband_guard.*"' "$OUT/.config" || { echo "ERROR: baseband_guard missing from CONFIG_LSM" >&2; grep '^CONFIG_LSM=' "$OUT/.config" || true; exit 1; }
 
       - name: Install UAPI Headers & Build Kernel Images
         env:

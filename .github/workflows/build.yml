@@ -468,7 +468,11 @@ jobs:
           fi
 
           # Feature toggle overrides
-          [ "$APPLY_BASEBAND_GUARD" = "1" ] && scripts/config --file "$OUT/.config" --enable BBG || scripts/config --file "$OUT/.config" --disable BBG
+          if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
+            scripts/config --file "$OUT/.config" --enable BBG --set-str LSM "landlock,lockdown,yama,loadpin,safesetid,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"
+          else
+            scripts/config --file "$OUT/.config" --disable BBG --set-str LSM "landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,bpf"
+          fi
           [ "$APPLY_NTSYNC" = "1" ] && scripts/config --file "$OUT/.config" --enable NTSYNC || scripts/config --file "$OUT/.config" --disable NTSYNC
           if [ "$APPLY_DROIDSPACES" != "1" ]; then
             scripts/config --file "$OUT/.config" --disable PID_NS --disable USER_NS --disable DEVTMPFS --disable SYSVIPC --disable POSIX_MQUEUE --disable IPC_NS --disable MACVLAN
@@ -501,7 +505,10 @@ jobs:
           if [ "$ROOT_IMPL" = "finasu" ]; then
             REQUIRED+=("CONFIG_KSU_HOOK_SUSFS_INLINE=y" "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y")
           fi
-          [ "$APPLY_BASEBAND_GUARD" = "1" ] && REQUIRED+=("CONFIG_BBG=y")
+          if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
+            REQUIRED+=("CONFIG_BBG=y")
+            grep -q '^CONFIG_LSM=".*baseband_guard.*"' "$OUT/.config" || { echo "ERROR: baseband_guard missing from CONFIG_LSM" >&2; grep '^CONFIG_LSM=' "$OUT/.config" || true; exit 1; }
+          fi
           [ "$APPLY_NTSYNC" = "1" ] && REQUIRED+=("CONFIG_NTSYNC=y")
           [ "$APPLY_DROIDSPACES" = "1" ] && REQUIRED+=("CONFIG_PID_NS=y" "CONFIG_USER_NS=y" "CONFIG_SYSVIPC=y" "CONFIG_IPC_NS=y" "CONFIG_DEVTMPFS=y")
 
