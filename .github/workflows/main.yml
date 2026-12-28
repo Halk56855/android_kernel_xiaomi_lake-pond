@@ -43,6 +43,11 @@ on:
         required: false
         default: "Boot"
         type: string
+      boot_img_sha256:
+        description: "Expected SHA256 digest of stock boot.img"
+        required: false
+        default: "c380bba6a2673c99025a2383c0563de4aab083aa8d73158dad1f5c2e0975a126"
+        type: string
       apply_wildkernels_unicode_fix:
         description: "Apply WildKernels common/unicode_bypass_fix_6.1+.patch"
         required: false
@@ -86,12 +91,13 @@ jobs:
     timeout-minutes: 90
 
     env:
-      FINASU_REF_INPUT: ${{ github.event.inputs.finasu_ref || 'latest' }}
-      SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'gki-android15-6.6' }}
+      FINASU_REF_INPUT: ${{ github.event.inputs.finasu_ref || 'verified' }}
+      SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'verified' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
       ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
       BOOT_RELEASE_REPO: ${{ github.event.inputs.boot_release_repo || 'Halk56855/android_kernel_xiaomi_lake-pond' }}
       BOOT_RELEASE_TAG: ${{ github.event.inputs.boot_release_tag || 'Boot' }}
+      BOOT_IMG_SHA256: ${{ github.event.inputs.boot_img_sha256 || 'c380bba6a2673c99025a2383c0563de4aab083aa8d73158dad1f5c2e0975a126' }}
       APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
       APPLY_WILDKERNELS_HIDE_ADB: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_wildkernels_hide_adb) && '1' || '0' }}
       ENABLE_OC: ${{ (github.event_name == 'workflow_dispatch' && inputs.enable_oc) && '1' || '0' }}
@@ -118,13 +124,19 @@ jobs:
         run: |
           set -euo pipefail
           REF="$FINASU_REF_INPUT"
+          if [ "$REF" = "verified" ]; then
+            echo "FINASU_REF=verified" >> "$GITHUB_ENV"
+            echo "ref=verified" >> "$GITHUB_OUTPUT"
+            echo "Using verified FinaSU pin"
+            exit 0
+          fi
           if [ -z "$REF" ] || [ "$REF" = "latest" ]; then
             RESOLVED="$(gh release view -R LyraVoid/FinaSU --json tagName -q '.tagName' 2>/dev/null || true)"
             if [ -z "$RESOLVED" ]; then
               RESOLVED="$(git ls-remote --tags --sort='-v:refname' https://github.com/LyraVoid/FinaSU.git 'refs/tags/v*' 2>/dev/null | head -n 1 | sed 's#.*refs/tags/##; s#\^{}##' || true)"
             fi
             if [ -z "$RESOLVED" ]; then
-              RESOLVED="main"
+              RESOLVED="master"
             fi
             REF="$RESOLVED"
           fi
@@ -136,7 +148,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex git jq unzip zip \
+            bc bison build-essential ccache cpio curl file flex git jq unzip zip \
             clang-18 lld-18 llvm-18 \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             libelf-dev libncurses-dev libssl-dev lz4 pahole \
@@ -160,11 +172,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
-          key: ccache-lake-6.6-finasu-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'lake_patches/**') }}-${{ env.FINASU_REF }}-${{ env.ENABLE_OC }}-${{ env.CPU_BIG_HZ }}-${{ env.CPU_LITTLE_HZ }}-${{ env.GPU_KHZ }}
+          key: ccache-lake-6.6-finasu-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'arch/arm64/configs/lake_features.config', 'lake_patches/**') }}-${{ env.FINASU_REF }}-${{ env.ENABLE_OC }}-${{ env.CPU_BIG_HZ }}-${{ env.CPU_LITTLE_HZ }}-${{ env.GPU_KHZ }}
           restore-keys: |
             ccache-lake-6.6-finasu-
 
-      - name: Download Stock boot.img & init_boot.img
+      - name: Download & Verify Stock boot.img & init_boot.img
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -181,6 +193,12 @@ jobs:
             --clobber
 
           test -s "$BOOT_DIR/boot.img" || { echo "ERROR: boot.img missing or empty" >&2; exit 1; }
+          ACTUAL_SHA256="$(sha256sum "$BOOT_DIR/boot.img" | awk '{print $1}')"
+          EXPECTED_SHA256="$(echo "$BOOT_IMG_SHA256" | tr '[:upper:]' '[:lower:]' | sed 's/^sha256://')"
+          if [ -n "$EXPECTED_SHA256" ] && [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "ERROR: boot.img SHA256 mismatch! expected=$EXPECTED_SHA256 actual=$ACTUAL_SHA256" >&2
+            exit 1
+          fi
           cp "$BOOT_DIR/boot.img" "$PKG/stock_boot.img"
           if [ -s "$BOOT_DIR/init_boot.img" ]; then
             cp "$BOOT_DIR/init_boot.img" "$PKG/stock_init_boot.img"
@@ -243,11 +261,15 @@ jobs:
           echo "Using FinaSU manager cert size=$SIG_SIZE sha256=$SIG_HASH"
 
       - name: Integrate FinaSU, SUSFS, and WildKernels Patches
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x lake_patches/setup_finasu_susfs.sh
           EXT_DIR="$RUNNER_TEMP/kernel_ext" \
           META_FILE="$RUNNER_TEMP/versions.env" \
-          FINASU_REF="$FINASU_REF" \
+          ROOT_IMPL="finasu" \
+          USE_SUSFS="1" \
+          ROOT_REF="$FINASU_REF" \
           SUSFS_REF="$SUSFS_REF" \
           APPLY_WILDKERNELS_UNICODE_FIX="$APPLY_WILDKERNELS_UNICODE_FIX" \
           APPLY_WILDKERNELS_HIDE_ADB="$APPLY_WILDKERNELS_HIDE_ADB" \
@@ -324,6 +346,8 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
             lake_defconfig
+
+          scripts/kconfig/merge_config.sh -m -O "$OUT" "$OUT/.config" arch/arm64/configs/lake_features.config
 
           scripts/config --file "$OUT/.config" \
             --enable KSU \
@@ -505,17 +529,23 @@ jobs:
           {
             echo "Kernel release: $KERNEL_RELEASE"
             echo "OC status: ${OC_STATUS:-disabled}"
-            echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG"
+            echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG (sha256: $BOOT_IMG_SHA256)"
             echo "Patched boot.img: boot.img (repacked with new kernel via magiskboot)"
             echo "AnyKernel3: $AK3_REPO ($AK3_REF @ $AK3_COMMIT)"
             echo "Flashable zip: $ANYKERNEL_ZIP"
-            echo "FinaSU: $FINASU_REF ($FINASU_COMMIT)"
+            echo "FinaSU: ${ROOT_REF:-$FINASU_REF} (${ROOT_COMMIT:-unknown})"
             echo "FinaSU manager cert size: ${{ steps.finasu_sig.outputs.size }}"
             echo "FinaSU manager cert sha256: ${{ steps.finasu_sig.outputs.hash }}"
-            echo "SUSFS: $SUSFS_VERSION ($SUSFS_REF @ $SUSFS_COMMIT)"
-            echo "WildKernels kernel_patches: $WILDKERNELS_REF @ $WILDKERNELS_COMMIT"
-            echo "  unicode_bypass_fix_6.1+.patch: $APPLY_WILDKERNELS_UNICODE_FIX"
-            echo "  hide_adb_jdwp_sockets.patch: $APPLY_WILDKERNELS_HIDE_ADB"
+            echo "SUSFS: ${SUSFS_VERSION:-unknown} (${SUSFS_REF:-} @ ${SUSFS_COMMIT:-unknown})"
+            echo "WildKernels kernel_patches: ${WILDKERNELS_REF:-main} @ ${WILDKERNELS_COMMIT:-unknown}"
+            echo "  Ptrace fix: ${PTRACE_STATUS:-unknown}"
+            echo "  Unicode fix: ${UNICODE_STATUS:-unknown}"
+            echo "  Hide ADB/JDWP: ${HIDE_ADB_STATUS:-unknown}"
+            echo "  BBRv3: ${BBRV3_STATUS:-unknown}"
+            echo "  NTSync: ${NTSYNC_STATUS:-unknown}"
+            echo "  Performance: ${PERF_STATUS:-unknown}"
+            echo "Baseband Guard: ${BASEBAND_GUARD_REF:-main} @ ${BASEBAND_GUARD_COMMIT:-unknown}"
+            echo "DroidSpaces: ${DROIDSPACES_REF:-main} @ ${DROIDSPACES_COMMIT:-unknown}"
             echo ""
             echo "SHA256SUMS:"
             (

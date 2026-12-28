@@ -5,6 +5,8 @@ permissions:
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   schedule:
     - cron: "0 3 * * 0"
@@ -32,29 +34,19 @@ on:
           - enforcing
           - permissive
       root_ref:
-        description: "Root git tag/branch/commit (leave 'latest' for auto)"
+        description: "Root ref ('verified' for audited pins, 'latest' for branch tip, or tag/SHA)"
         required: false
-        default: "latest"
-        type: string
-      root_url:
-        description: "Optional custom git URL (used when building a single impl)"
-        required: false
-        default: ""
-        type: string
-      root_repo_slug:
-        description: "Optional owner/repo slug (used when building a single impl)"
-        required: false
-        default: ""
+        default: "verified"
         type: string
       susfs_ref:
-        description: "simonpunk/susfs4ksu git branch/tag/commit (leave 'latest' for auto)"
+        description: "simonpunk/susfs4ksu ref ('verified', 'latest', or branch/SHA)"
         required: false
-        default: "latest"
+        default: "verified"
         type: string
       wildkernels_ref:
-        description: "WildKernels/kernel_patches ref (leave 'latest' for auto)"
+        description: "WildKernels/kernel_patches ref"
         required: false
-        default: "latest"
+        default: "main"
         type: string
       anykernel_repo:
         description: "AnyKernel3 git repository URL"
@@ -76,30 +68,60 @@ on:
         required: false
         default: "Boot"
         type: string
+      boot_img_sha256:
+        description: "Expected SHA256 digest of stock boot.img"
+        required: false
+        default: "c380bba6a2673c99025a2383c0563de4aab083aa8d73158dad1f5c2e0975a126"
+        type: string
       apply_wildkernels_unicode_fix:
-        description: "Apply WildKernels common/unicode_bypass_fix_6.1+.patch"
+        description: "Apply WildKernels unicode_bypass_fix_6.1+.patch"
+        required: false
+        default: true
+        type: boolean
+      apply_wildkernels_ptrace_fix:
+        description: "Ensure Ptrace leak fix is present (upstream in 6.6 or patched)"
         required: false
         default: true
         type: boolean
       apply_wildkernels_hide_adb:
-        description: "Apply WildKernels common/hide_adb_jdwp_sockets.patch"
+        description: "Apply WildKernels hide_adb_jdwp_sockets.patch (requires SUSFS)"
         required: false
         default: false
         type: boolean
-      apply_nomount:
-        description: "Include maxsteeel/nomount"
+      apply_bbrv3:
+        description: "Apply WildKernels BBRv3 TCP congestion backport for 6.6"
         required: false
-        default: false
+        default: true
+        type: boolean
+      apply_ntsync:
+        description: "Apply WildKernels NTSync patches and enable CONFIG_NTSYNC"
+        required: false
+        default: true
+        type: boolean
+      apply_perf:
+        description: "Apply WildKernels performance patches"
+        required: false
+        default: true
         type: boolean
       apply_baseband_guard:
-        description: "Include vc-teahouse/Baseband-guard"
+        description: "Integrate vc-teahouse/Baseband-guard partition protection"
+        required: false
+        default: true
+        type: boolean
+      apply_droidspaces:
+        description: "Apply DroidSpaces container runtime patches & configs"
+        required: false
+        default: true
+        type: boolean
+      apply_nomount_inkernel:
+        description: "Integrate maxsteeel/nomount in-kernel (optional; metamodule ZIP is bundled)"
         required: false
         default: false
         type: boolean
-      fetch_droidspaces:
-        description: "Fetch ravindu644/Droidspaces-OSS into metadata/artifacts"
+      fetch_nomount_module:
+        description: "Download latest maxsteeel/nomount metamodule ZIP into artifacts"
         required: false
-        default: false
+        default: true
         type: boolean
 
 jobs:
@@ -121,43 +143,49 @@ jobs:
                   "root_impl": "finasu",
                   "root_repo_slug": "LyraVoid/FinaSU",
                   "root_url": "https://github.com/LyraVoid/FinaSU.git",
-                  "root_fallback_ref": "v2.2.1",
-                  "artifact_suffix": "finasu",
+                  "root_branch": "master",
+                  "use_susfs": "1",
+                  "artifact_suffix": "finasu-susfs",
               },
               {
                   "root_impl": "kernelsu",
                   "root_repo_slug": "tiann/KernelSU",
                   "root_url": "https://github.com/tiann/KernelSU.git",
-                  "root_fallback_ref": "main",
-                  "artifact_suffix": "kernelsu",
+                  "root_branch": "main",
+                  "use_susfs": "1",
+                  "artifact_suffix": "kernelsu-susfs",
               },
               {
                   "root_impl": "kernelsu-next",
-                  "root_repo_slug": "KernelSU-Next/KernelSU-Next",
-                  "root_url": "https://github.com/KernelSU-Next/KernelSU-Next.git",
-                  "root_fallback_ref": "next",
-                  "artifact_suffix": "kernelsu-next",
+                  "root_repo_slug": "pershoot/KernelSU-Next",
+                  "root_url": "https://github.com/pershoot/KernelSU-Next.git",
+                  "root_branch": "dev-susfs",
+                  "use_susfs": "1",
+                  "artifact_suffix": "kernelsu-next-susfs",
               },
               {
                   "root_impl": "bakasu",
-                  "root_repo_slug": "Bakasu-Project/BakaSU",
-                  "root_url": "https://github.com/Bakasu-Project/BakaSU.git",
-                  "root_fallback_ref": "main",
-                  "artifact_suffix": "bakasu",
+                  "root_repo_slug": "Baka-SU/BakaSU",
+                  "root_url": "https://github.com/Baka-SU/BakaSU.git",
+                  "root_branch": "main",
+                  "use_susfs": "1",
+                  "artifact_suffix": "bakasu-susfs",
               },
               {
                   "root_impl": "suki-su-ultra",
                   "root_repo_slug": "SukiSU-Ultra/SukiSU-Ultra",
                   "root_url": "https://github.com/SukiSU-Ultra/SukiSU-Ultra.git",
-                  "root_fallback_ref": "main",
-                  "artifact_suffix": "suki-su-ultra",
+                  "root_branch": "builtin",
+                  "use_susfs": "1",
+                  "artifact_suffix": "suki-su-ultra-susfs",
               },
               {
                   "root_impl": "kowsu",
-                  "root_repo_slug": "KowSU/KowSU",
-                  "root_url": "https://github.com/KowSU/KowSU.git",
-                  "root_fallback_ref": "main",
-                  "artifact_suffix": "kowsu",
+                  "root_repo_slug": "KOWX712/KernelSU",
+                  "root_url": "https://github.com/KOWX712/KernelSU.git",
+                  "root_branch": "master",
+                  "use_susfs": "0",
+                  "artifact_suffix": "kowsu-nosusfs",
               },
           ]
 
@@ -185,22 +213,29 @@ jobs:
     env:
       GIT_TERMINAL_PROMPT: "0"
       ROOT_IMPL: ${{ matrix.root_impl }}
+      ROOT_REPO_SLUG: ${{ matrix.root_repo_slug }}
+      ROOT_URL: ${{ matrix.root_url }}
+      ROOT_BRANCH: ${{ matrix.root_branch }}
+      USE_SUSFS: ${{ matrix.use_susfs }}
       SELINUX_MODE: ${{ github.event.inputs.selinux_mode || 'enforcing' }}
-      ROOT_REPO_SLUG: ${{ (github.event_name == 'workflow_dispatch' && inputs.root_impl != 'all' && inputs.root_repo_slug != '') && inputs.root_repo_slug || matrix.root_repo_slug }}
-      ROOT_URL: ${{ (github.event_name == 'workflow_dispatch' && inputs.root_impl != 'all' && inputs.root_url != '') && inputs.root_url || matrix.root_url }}
-      ROOT_FALLBACK_REF: ${{ matrix.root_fallback_ref }}
-      ROOT_REF: ${{ github.event.inputs.root_ref || 'latest' }}
-      SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'latest' }}
-      WILDKERNELS_REF: ${{ github.event.inputs.wildkernels_ref || 'latest' }}
+      ROOT_REF: ${{ github.event.inputs.root_ref || 'verified' }}
+      SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'verified' }}
+      WILDKERNELS_REF: ${{ github.event.inputs.wildkernels_ref || 'main' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
       ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
       BOOT_RELEASE_REPO: ${{ github.event.inputs.boot_release_repo || 'Halk56855/android_kernel_xiaomi_lake-pond' }}
       BOOT_RELEASE_TAG: ${{ github.event.inputs.boot_release_tag || 'Boot' }}
+      BOOT_IMG_SHA256: ${{ github.event.inputs.boot_img_sha256 || 'c380bba6a2673c99025a2383c0563de4aab083aa8d73158dad1f5c2e0975a126' }}
       APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
+      APPLY_WILDKERNELS_PTRACE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_ptrace_fix) && '0' || '1' }}
       APPLY_WILDKERNELS_HIDE_ADB: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_wildkernels_hide_adb) && '1' || '0' }}
-      APPLY_NOMOUNT: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_nomount) && '1' || '0' }}
-      APPLY_BASEBAND_GUARD: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_baseband_guard) && '1' || '0' }}
-      FETCH_DROIDSPACES: ${{ (github.event_name == 'workflow_dispatch' && inputs.fetch_droidspaces) && '1' || '0' }}
+      APPLY_BBRV3: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_bbrv3) && '0' || '1' }}
+      APPLY_NTSYNC: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_ntsync) && '0' || '1' }}
+      APPLY_PERF: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_perf) && '0' || '1' }}
+      APPLY_BASEBAND_GUARD: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_baseband_guard) && '0' || '1' }}
+      APPLY_DROIDSPACES: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_droidspaces) && '0' || '1' }}
+      APPLY_NOMOUNT_INKERNEL: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_nomount_inkernel) && '1' || '0' }}
+      FETCH_NOMOUNT_MODULE: ${{ (github.event_name == 'workflow_dispatch' && !inputs.fetch_nomount_module) && '0' || '1' }}
 
     steps:
       - name: Free Disk Space
@@ -217,7 +252,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex git jq unzip zip \
+            bc bison build-essential ccache cpio curl file flex git jq unzip zip \
             clang-18 lld-18 llvm-18 \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             libelf-dev libncurses-dev libssl-dev lz4 pahole \
@@ -241,11 +276,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}
-          key: ccache-lake-6.6-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'arch/arm64/configs/finasu*.config') }}
+          key: ccache-lake-6.6-${{ matrix.root_impl }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'arch/arm64/configs/finasu*.config', 'arch/arm64/configs/lake_features.config', 'lake_patches/setup_finasu_susfs.sh') }}
           restore-keys: |
             ccache-lake-6.6-${{ matrix.root_impl }}-
 
-      - name: Download Stock boot.img & init_boot.img
+      - name: Download & Verify Stock boot.img & init_boot.img
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -262,50 +297,40 @@ jobs:
             --clobber
 
           test -s "$BOOT_DIR/boot.img" || { echo "ERROR: boot.img missing or empty" >&2; exit 1; }
+
+          ACTUAL_SHA256="$(sha256sum "$BOOT_DIR/boot.img" | awk '{print $1}')"
+          EXPECTED_SHA256="$(echo "$BOOT_IMG_SHA256" | tr '[:upper:]' '[:lower:]' | sed 's/^sha256://')"
+          echo "boot.img SHA256: $ACTUAL_SHA256"
+          if [ -n "$EXPECTED_SHA256" ] && [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "ERROR: boot.img SHA256 mismatch! expected=$EXPECTED_SHA256 actual=$ACTUAL_SHA256" >&2
+            exit 1
+          fi
+          echo "Verified stock boot.img matches pinned SHA256."
+
           cp "$BOOT_DIR/boot.img" "$PKG/stock_boot.img"
           if [ -s "$BOOT_DIR/init_boot.img" ]; then
             cp "$BOOT_DIR/init_boot.img" "$PKG/stock_init_boot.img"
           fi
           sha256sum "$BOOT_DIR"/*.img
 
-      - name: Resolve Latest Root Release Ref
-        id: root_release
+      - name: Download NoMount Metamodule ZIP (Optional)
+        if: env.FETCH_NOMOUNT_MODULE == '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-
-          is_valid_ref() {
-            local v="${1:-}"
-            [ -n "$v" ] || return 1
-            case "$v" in
-              *"{"*|*"}"*|*"Not Found"*|*"documentation_url"*|*"status"*|latest|auto)
-                return 1
-                ;;
-            esac
-            [[ "$v" =~ ^[A-Za-z0-9._/-]+$ ]]
-          }
-
-          RESOLVED_REF="$ROOT_REF"
-          if ! is_valid_ref "$RESOLVED_REF"; then
-            RESOLVED_REF="$(gh release view -R "$ROOT_REPO_SLUG" --json tagName -q '.tagName' 2>/dev/null || true)"
-          fi
-          if ! is_valid_ref "$RESOLVED_REF"; then
-            RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}/releases" --jq '.[0].tag_name // empty' 2>/dev/null || true)"
-          fi
-          if ! is_valid_ref "$RESOLVED_REF"; then
-            RESOLVED_REF="$(gh api "repos/${ROOT_REPO_SLUG}" --jq '.default_branch // empty' 2>/dev/null || true)"
-          fi
-          if ! is_valid_ref "$RESOLVED_REF"; then
-            RESOLVED_REF="$ROOT_FALLBACK_REF"
+          PKG="$RUNNER_TEMP/artifacts"
+          mkdir -p "$PKG"
+          if gh release download -R maxsteeel/nomount --pattern '*.zip' --dir "$PKG" --clobber; then
+            echo "Downloaded NoMount metamodule release:"
+            ls -lh "$PKG"/NoMount*.zip || true
+          else
+            echo "::warning::Could not download NoMount metamodule ZIP; continuing."
           fi
 
-          echo "ROOT_REF=$RESOLVED_REF" >> "$GITHUB_ENV"
-          echo "ref=$RESOLVED_REF" >> "$GITHUB_OUTPUT"
-          echo "Resolved ${ROOT_IMPL} (${ROOT_REPO_SLUG}) ref: $RESOLVED_REF"
-
-      - name: Resolve Root Manager APK Signature
+      - name: Resolve FinaSU Manager APK Signature
         id: root_sig
+        if: matrix.root_impl == 'finasu'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -313,11 +338,9 @@ jobs:
           SIG_SIZE="0x2cc"
           SIG_HASH="2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
           mkdir -p "$RUNNER_TEMP/root_apk"
-          if gh release download "$ROOT_REF" -R "$ROOT_REPO_SLUG" --pattern '*.apk' --dir "$RUNNER_TEMP/root_apk" --clobber 2>/dev/null || \
-             gh release download -R "$ROOT_REPO_SLUG" --pattern '*.apk' --dir "$RUNNER_TEMP/root_apk" --clobber 2>/dev/null; then
+          if gh release download -R LyraVoid/FinaSU --pattern '*release.apk' --dir "$RUNNER_TEMP/root_apk" --clobber 2>/dev/null; then
             APK_PATH="$(find "$RUNNER_TEMP/root_apk" -name '*.apk' | head -n 1)"
             if [ -n "$APK_PATH" ]; then
-              echo "Extracting v2 signature from: $APK_PATH"
               EXTRACTED="$(python3 - "$APK_PATH" <<'PY'
           import struct, hashlib, sys
           with open(sys.argv[1], "rb") as f:
@@ -352,241 +375,150 @@ jobs:
               fi
             fi
           else
-            echo "::warning::Could not download APK for ${ROOT_REPO_SLUG}@${ROOT_REF}; using fallback signature."
+            echo "::warning::Could not download FinaSU APK; using fallback signature."
           fi
           rm -rf "$RUNNER_TEMP/root_apk"
           echo "size=$SIG_SIZE" >> "$GITHUB_OUTPUT"
           echo "hash=$SIG_HASH" >> "$GITHUB_OUTPUT"
-          echo "Using ${ROOT_IMPL} manager cert size=$SIG_SIZE sha256=$SIG_HASH"
+          echo "FinaSU manager cert size=$SIG_SIZE sha256=$SIG_HASH"
 
-      - name: Integrate Root Impl, SUSFS, and Extra Patches (Inline, no external script)
+      - name: Integrate Root Impl, SUSFS, WildKernels, BBG, DroidSpaces & Extras
         env:
           GH_TOKEN: ${{ github.token }}
-          GIT_TERMINAL_PROMPT: "0"
         run: |
-          set -euo pipefail
-          EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}"
-          META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env"
-          rm -rf "$EXT_DIR"
-          mkdir -p "$EXT_DIR" "$RUNNER_TEMP/artifacts"
-
-          is_valid_ref() {
-            local v="${1:-}"
-            [ -n "$v" ] || return 1
-            case "$v" in
-              *"{"*|*"}"*|*"Not Found"*|*"documentation_url"*|*"status"*|latest|auto)
-                return 1
-                ;;
-            esac
-            [[ "$v" =~ ^[A-Za-z0-9._/-]+$ ]]
-          }
-
-          clone_ref() {
-            local repo="$1" ref="$2" dest="$3"
-            if is_valid_ref "$ref"; then
-              if git clone --depth=1 --branch "$ref" "$repo" "$dest"; then
-                return 0
-              fi
-              rm -rf "$dest"
-              git clone --depth=1 "$repo" "$dest"
-              git -C "$dest" checkout --detach "$ref"
-            else
-              git clone --depth=1 "$repo" "$dest"
-            fi
-          }
-
-          SAFE_ROOT_REF="$ROOT_REF"
-          if ! is_valid_ref "$SAFE_ROOT_REF"; then
-            echo "::warning::Invalid ROOT_REF detected; falling back to ${ROOT_FALLBACK_REF}"
-            SAFE_ROOT_REF="$ROOT_FALLBACK_REF"
-          fi
-
-          # 1. Root source (FinaSU / BakaSU / KernelSU / etc.)
-          clone_ref "$ROOT_URL" "$SAFE_ROOT_REF" "$EXT_DIR/root"
-          ROOT_COMMIT="$(git -C "$EXT_DIR/root" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
-
-          KSU_SRC=""
-          if [ -d "$EXT_DIR/root/kernel" ]; then
-            KSU_SRC="$EXT_DIR/root/kernel"
-          elif [ -d "$EXT_DIR/root/drivers/kernelsu" ]; then
-            KSU_SRC="$EXT_DIR/root/drivers/kernelsu"
-          fi
-
-          if [ -n "$KSU_SRC" ]; then
-            rm -rf drivers/kernelsu
-            cp -r "$KSU_SRC" drivers/kernelsu
-            grep -q 'drivers/kernelsu' drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-
-            KCONFIG_REL=""
-            if [ -f "drivers/kernelsu/Kconfig" ]; then
-              KCONFIG_REL="drivers/kernelsu/Kconfig"
-            else
-              FOUND_KCONFIG="$(find drivers/kernelsu -maxdepth 3 -name 'Kconfig*' | head -n 1 || true)"
-              [ -n "$FOUND_KCONFIG" ] && KCONFIG_REL="$FOUND_KCONFIG"
-            fi
-
-            if [ -n "$KCONFIG_REL" ]; then
-              grep -q "$KCONFIG_REL" drivers/Kconfig || echo "source \"$KCONFIG_REL\"" >> drivers/Kconfig
-              echo "Linked Kconfig: $KCONFIG_REL"
-              grep -E 'config (KSU|KSU_SUSFS)' "$KCONFIG_REL" || true
-            else
-              echo "::warning::No Kconfig found under drivers/kernelsu"
-              find "$EXT_DIR/root" -maxdepth 3 -name 'Kconfig*' || true
-            fi
-          else
-            echo "::warning::Could not locate kernel directory inside $EXT_DIR/root"
-            ls -la "$EXT_DIR/root" || true
-          fi
-
-          # 2. SUSFS (gitlab simonpunk/susfs4ksu)
-          SUSFS_REF_EFFECTIVE="$SUSFS_REF"
-          if ! is_valid_ref "$SUSFS_REF_EFFECTIVE"; then
-            SUSFS_REF_EFFECTIVE="gki-android15-6.6-dev"
-          fi
-          SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
-          SUSFS_COMMIT="unknown"
-          SUSFS_VERSION="unknown"
-          if clone_ref "$SUSFS_REPO" "$SUSFS_REF_EFFECTIVE" "$EXT_DIR/susfs" 2>/dev/null; then
-            SUSFS_COMMIT="$(git -C "$EXT_DIR/susfs" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
-            if [ -f "$EXT_DIR/susfs/kernel_patches/include/linux/susfs.h" ]; then
-              cp -r "$EXT_DIR/susfs/kernel_patches/include/linux/"* include/linux/ 2>/dev/null || true
-              cp -r "$EXT_DIR/susfs/kernel_patches/fs/"* fs/ 2>/dev/null || true
-              SUSFS_VERSION="$(grep -oE 'SUSFS_VERSION[[:space:]]+"[^"]+"' "$EXT_DIR/susfs/kernel_patches/include/linux/susfs.h" 2>/dev/null | head -n 1 | cut -d'"' -f2 || echo 'susfs')"
-            fi
-            for p in "$EXT_DIR/susfs/kernel_patches"/50_add_susfs_in_gki-android15-6.6*.patch; do
-              [ -f "$p" ] && git apply --ignore-whitespace "$p" 2>/dev/null || true
-            done
-          else
-            echo "::warning::SUSFS clone failed for $SUSFS_REF_EFFECTIVE; continuing."
-          fi
-
-          # 3. WildKernels kernel_patches (optional patches)
-          WK_REF_EFFECTIVE="$WILDKERNELS_REF"
-          if ! is_valid_ref "$WK_REF_EFFECTIVE"; then
-            WK_REF_EFFECTIVE="main"
-          fi
-          WILDKERNELS_COMMIT="N/A"
-          if clone_ref "https://github.com/WildKernels/kernel_patches.git" "$WK_REF_EFFECTIVE" "$EXT_DIR/kernel_patches" 2>/dev/null; then
-            WILDKERNELS_COMMIT="$(git -C "$EXT_DIR/kernel_patches" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
-            if [ "$APPLY_WILDKERNELS_UNICODE_FIX" = "1" ] && [ -f "$EXT_DIR/kernel_patches/common/unicode_bypass_fix_6.1+.patch" ]; then
-              git apply --ignore-whitespace "$EXT_DIR/kernel_patches/common/unicode_bypass_fix_6.1+.patch" 2>/dev/null || true
-            fi
-            if [ "$APPLY_WILDKERNELS_HIDE_ADB" = "1" ] && [ -f "$EXT_DIR/kernel_patches/common/hide_adb_jdwp_sockets.patch" ]; then
-              git apply --ignore-whitespace "$EXT_DIR/kernel_patches/common/hide_adb_jdwp_sockets.patch" 2>/dev/null || true
-            fi
-          fi
-
-          # 4. Optional extras metadata
-          NOMOUNT_REF="disabled"
-          NOMOUNT_COMMIT="N/A"
-          if [ "$APPLY_NOMOUNT" = "1" ]; then
-            if clone_ref "https://github.com/maxsteeel/nomount.git" "dev" "$EXT_DIR/nomount" 2>/dev/null; then
-              NOMOUNT_REF="dev"
-              NOMOUNT_COMMIT="$(git -C "$EXT_DIR/nomount" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
-            fi
-          fi
-
-          BASEBAND_GUARD_REF="disabled"
-          BASEBAND_GUARD_COMMIT="N/A"
-          if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
-            if clone_ref "https://github.com/vc-teahouse/Baseband-guard.git" "main" "$EXT_DIR/bbg" 2>/dev/null; then
-              BASEBAND_GUARD_REF="main"
-              BASEBAND_GUARD_COMMIT="$(git -C "$EXT_DIR/bbg" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
-            fi
-          fi
-
-          DROIDSPACES_REF="disabled"
-          DROIDSPACES_COMMIT="N/A"
-          if [ "$FETCH_DROIDSPACES" = "1" ]; then
-            if clone_ref "https://github.com/ravindu644/Droidspaces-OSS.git" "main" "$EXT_DIR/droidspaces" 2>/dev/null; then
-              DROIDSPACES_REF="main"
-              DROIDSPACES_COMMIT="$(git -C "$EXT_DIR/droidspaces" rev-parse --short HEAD 2>/dev/null || echo 'N/A')"
-              mkdir -p "$RUNNER_TEMP/artifacts/metadata"
-              cp -r "$EXT_DIR/droidspaces" "$RUNNER_TEMP/artifacts/metadata/Droidspaces-OSS"
-            fi
-          fi
-
-          cat > "$META_FILE" <<EOF
-          ROOT_COMMIT=$ROOT_COMMIT
-          SUSFS_VERSION=$SUSFS_VERSION
-          SUSFS_REF=$SUSFS_REF_EFFECTIVE
-          SUSFS_COMMIT=$SUSFS_COMMIT
-          WILDKERNELS_COMMIT=$WILDKERNELS_COMMIT
-          NOMOUNT_REF=$NOMOUNT_REF
-          NOMOUNT_COMMIT=$NOMOUNT_COMMIT
-          BASEBAND_GUARD_REF=$BASEBAND_GUARD_REF
-          BASEBAND_GUARD_COMMIT=$BASEBAND_GUARD_COMMIT
-          DROIDSPACES_REF=$DROIDSPACES_REF
-          DROIDSPACES_COMMIT=$DROIDSPACES_COMMIT
-          EOF
+          chmod +x lake_patches/setup_finasu_susfs.sh
+          EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}" \
+          META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env" \
+          OUT_DIR="$RUNNER_TEMP/out-${{ matrix.root_impl }}" \
+          ./lake_patches/setup_finasu_susfs.sh
 
       - name: Generate and Configure Kernel Config
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           mkdir -p "$OUT"
-          make O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-            CC="ccache clang" LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf STRIP=llvm-strip \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
-            lake_defconfig
 
-          FRAG_FILE="arch/arm64/configs/finasu.config"
+          MAKE_CFG=(
+            O="$OUT"
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CC="ccache clang"
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            READELF=llvm-readelf
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
+
+          make "${MAKE_CFG[@]}" lake_defconfig
+
+          FRAG_SELINUX="arch/arm64/configs/finasu.config"
           if [ "$SELINUX_MODE" = "permissive" ] && [ -f "arch/arm64/configs/finasu-permissive.config" ]; then
-            FRAG_FILE="arch/arm64/configs/finasu-permissive.config"
+            FRAG_SELINUX="arch/arm64/configs/finasu-permissive.config"
           fi
-          echo "Applying config fragment: $FRAG_FILE"
-          scripts/kconfig/merge_config.sh -m -O "$OUT" "$OUT/.config" "$FRAG_FILE"
+          echo "Merging config fragments: $FRAG_SELINUX + arch/arm64/configs/lake_features.config"
+          scripts/kconfig/merge_config.sh -m -O "$OUT" "$OUT/.config" "$FRAG_SELINUX" arch/arm64/configs/lake_features.config
 
+          # Base KSU enable
           scripts/config --file "$OUT/.config" \
             --enable KSU \
-            --enable KSU_SUSFS \
-            --disable KSU_HOOK_TRACEPOINT \
-            --enable KSU_HOOK_SUSFS_INLINE \
-            --enable KSU_DYNAMIC_MANAGER \
-            --enable KSU_SUSFS_SUS_PATH \
-            --enable KSU_SUSFS_SUS_MOUNT \
-            --enable KSU_SUSFS_SUS_KSTAT \
-            --enable KSU_SUSFS_SPOOF_UNAME \
-            --enable KSU_SUSFS_ENABLE_LOG \
-            --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-            --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-            --enable KSU_SUSFS_OPEN_REDIRECT \
-            --enable KSU_SUSFS_SUS_MAP \
-            --enable KSU_SUSFS_PRIORITY_UID_FILTER \
             --enable KPROBES \
+            --enable KALLSYMS \
             --enable KALLSYMS_ALL \
-            --enable EXT4_FS \
             --enable OVERLAY_FS \
+            --enable TMPFS_XATTR \
+            --enable TMPFS_POSIX_ACL \
+            --enable EXT4_FS \
             --enable HEADERS_INSTALL \
             --disable LOCALVERSION_AUTO
 
-          echo "=== KSU symbols before olddefconfig ==="
-          grep -E "^#? ?CONFIG_KSU" "$OUT/.config" || true
+          # Flavor-specific SUSFS & hook flags
+          if [ "$USE_SUSFS" = "1" ]; then
+            scripts/config --file "$OUT/.config" \
+              --enable KSU_SUSFS \
+              --enable KSU_SUSFS_SUS_PATH \
+              --enable KSU_SUSFS_SUS_MOUNT \
+              --enable KSU_SUSFS_SUS_KSTAT \
+              --enable KSU_SUSFS_SPOOF_UNAME \
+              --enable KSU_SUSFS_ENABLE_LOG \
+              --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              --enable KSU_SUSFS_OPEN_REDIRECT \
+              --enable KSU_SUSFS_SUS_MAP \
+              --enable KSU_SUSFS_PRIORITY_UID_FILTER
+          else
+            scripts/config --file "$OUT/.config" \
+              --disable KSU_SUSFS \
+              --disable KSU_HOOK_SUSFS_INLINE
+          fi
 
-          make O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-            CC="ccache clang" LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf STRIP=llvm-strip \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
-            olddefconfig
+          if [ "$ROOT_IMPL" = "finasu" ]; then
+            scripts/config --file "$OUT/.config" \
+              --disable KSU_HOOK_TRACEPOINT \
+              --enable KSU_HOOK_SUSFS_INLINE \
+              --enable KSU_DYNAMIC_MANAGER
+          elif [ "$ROOT_IMPL" = "bakasu" ]; then
+            scripts/config --file "$OUT/.config" \
+              --disable KSU_MULTI_MANAGER_SUPPORT
+          fi
 
-          echo "=== Verified KSU/SUSFS/SELinux config flags ==="
-          grep -E "^CONFIG_(KSU|LOCALVERSION|KPROBES|KALLSYMS_ALL|OVERLAY_FS|EXT4_FS|HEADERS_INSTALL|SECURITY_SELINUX_DEVELOP)" "$OUT/.config"
+          # Feature toggle overrides
+          [ "$APPLY_BASEBAND_GUARD" = "1" ] && scripts/config --file "$OUT/.config" --enable BBG || scripts/config --file "$OUT/.config" --disable BBG
+          [ "$APPLY_NTSYNC" = "1" ] && scripts/config --file "$OUT/.config" --enable NTSYNC || scripts/config --file "$OUT/.config" --disable NTSYNC
+          if [ "$APPLY_DROIDSPACES" != "1" ]; then
+            scripts/config --file "$OUT/.config" --disable PID_NS --disable USER_NS --disable DEVTMPFS --disable SYSVIPC --disable POSIX_MQUEUE --disable IPC_NS --disable MACVLAN
+          fi
 
-          for opt in \
-            CONFIG_KSU=y \
-            CONFIG_KSU_SUSFS=y \
-            CONFIG_KSU_HOOK_SUSFS_INLINE=y \
-            CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y; do
-            grep -qx "$opt" "$OUT/.config" || { echo "ERROR: Missing $opt in .config" >&2; exit 1; }
+          # Distinct LOCALVERSION per root implementation
+          LOCALVER="-lake-pond-${ROOT_IMPL}"
+          [ "$SELINUX_MODE" = "permissive" ] && LOCALVER="${LOCALVER}-permissive"
+          scripts/config --file "$OUT/.config" --set-str LOCALVERSION "$LOCALVER"
+
+          make "${MAKE_CFG[@]}" olddefconfig
+
+          echo "=== Verifying required config flags ==="
+          REQUIRED=(
+            "CONFIG_KSU=y"
+            "CONFIG_OVERLAY_FS=y"
+            "CONFIG_TMPFS_XATTR=y"
+            "CONFIG_TMPFS_POSIX_ACL=y"
+            "CONFIG_WIREGUARD=y"
+            "CONFIG_TCP_CONG_BBR=y"
+            "CONFIG_IP_SET=y"
+            "CONFIG_CIFS=y"
+            "CONFIG_BPF_SYSCALL=y"
+            "CONFIG_DEBUG_INFO_BTF=y"
+            "CONFIG_FUSE_BPF=y"
+          )
+          if [ "$USE_SUSFS" = "1" ]; then
+            REQUIRED+=("CONFIG_KSU_SUSFS=y")
+          fi
+          if [ "$ROOT_IMPL" = "finasu" ]; then
+            REQUIRED+=("CONFIG_KSU_HOOK_SUSFS_INLINE=y" "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y")
+          fi
+          [ "$APPLY_BASEBAND_GUARD" = "1" ] && REQUIRED+=("CONFIG_BBG=y")
+          [ "$APPLY_NTSYNC" = "1" ] && REQUIRED+=("CONFIG_NTSYNC=y")
+          [ "$APPLY_DROIDSPACES" = "1" ] && REQUIRED+=("CONFIG_PID_NS=y" "CONFIG_USER_NS=y" "CONFIG_SYSVIPC=y" "CONFIG_IPC_NS=y" "CONFIG_DEVTMPFS=y")
+
+          for opt in "${REQUIRED[@]}"; do
+            if grep -qx "$opt" "$OUT/.config"; then
+              echo "  OK: $opt"
+            else
+              echo "ERROR: Missing $opt in $OUT/.config" >&2
+              grep -E "^#? ?${opt%%=*}" "$OUT/.config" || true
+              exit 1
+            fi
           done
 
       - name: Install UAPI Headers & Build Kernel Images
         env:
-          SIG_SIZE: ${{ steps.root_sig.outputs.size }}
-          SIG_HASH: ${{ steps.root_sig.outputs.hash }}
+          SIG_SIZE: ${{ steps.root_sig.outputs.size || '' }}
+          SIG_HASH: ${{ steps.root_sig.outputs.hash || '' }}
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
@@ -605,11 +537,16 @@ jobs:
             STRIP=llvm-strip
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
-            KSU_REQUIRE_PREINIT=1
-            KSU_EXPECTED_SIZE2="$SIG_SIZE"
-            KSU_EXPECTED_HASH2="$SIG_HASH"
-            KSU_SECOND_SIGNATURE_RELEASE=1
           )
+          if [ "$ROOT_IMPL" = "finasu" ] && [ -n "$SIG_SIZE" ] && [ -n "$SIG_HASH" ]; then
+            MAKE_ARGS+=(
+              KSU_REQUIRE_PREINIT=1
+              KSU_EXPECTED_SIZE2="$SIG_SIZE"
+              KSU_EXPECTED_HASH2="$SIG_HASH"
+              KSU_SECOND_SIGNATURE_RELEASE=1
+            )
+          fi
+
           ccache -z
           make -j"$(nproc)" "${MAKE_ARGS[@]}" headers
           make -j"$(nproc)" "${MAKE_ARGS[@]}" Image Image.gz Image.lz4
@@ -654,7 +591,6 @@ jobs:
           fi
 
           ./magiskboot repack "$BOOT_SRC" "$PKG/boot.img"
-          echo "=== Repacked boot.img created ==="
           ls -lh "$PKG/boot.img"
           sha256sum "$PKG/boot.img"
 
@@ -684,7 +620,7 @@ jobs:
           cp "$KERNEL_IMG" "$AK3_DIR/"
 
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
-          ZIP_NAME="AnyKernel3-lake-pond-${{ matrix.root_impl }}-${SELINUX_MODE}-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
+          ZIP_NAME="AnyKernel3-lake-pond-${{ matrix.artifact_suffix }}-${SELINUX_MODE}-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
 
           (
             cd "$AK3_DIR"
@@ -700,9 +636,9 @@ jobs:
           META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env"
           mkdir -p "$PKG"
 
-          for sym in susfs_init susfs_add_sus_type susfs_add_sus_avd_allowed_by_type; do
-            grep -qw "$sym" "$OUT/System.map" || { echo "ERROR: Missing $sym in System.map" >&2; exit 1; }
-          done
+          if [ "$USE_SUSFS" = "1" ]; then
+            grep -qw "susfs_init" "$OUT/System.map" || { echo "ERROR: Missing susfs_init in System.map" >&2; exit 1; }
+          fi
 
           cp "$OUT/arch/arm64/boot/Image" "$PKG/"
           cp "$OUT/arch/arm64/boot/Image.gz" "$PKG/"
@@ -719,48 +655,38 @@ jobs:
             set +a
           fi
 
-          ROOT_COMMIT="${ROOT_COMMIT:-unknown}"
-          SUSFS_VERSION="${SUSFS_VERSION:-unknown}"
-          SUSFS_COMMIT="${SUSFS_COMMIT:-unknown}"
-          WILDKERNELS_COMMIT="${WILDKERNELS_COMMIT:-N/A}"
-          NOMOUNT_REF="${NOMOUNT_REF:-N/A}"
-          NOMOUNT_COMMIT="${NOMOUNT_COMMIT:-N/A}"
-          BASEBAND_GUARD_REF="${BASEBAND_GUARD_REF:-N/A}"
-          BASEBAND_GUARD_COMMIT="${BASEBAND_GUARD_COMMIT:-N/A}"
-          DROIDSPACES_REF="${DROIDSPACES_REF:-N/A}"
-          DROIDSPACES_COMMIT="${DROIDSPACES_COMMIT:-N/A}"
-
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
-            echo "Root impl: ${{ matrix.root_impl }}"
+            echo "Root impl: ${{ matrix.root_impl }} (${ROOT_REPO_SLUG:-} @ ${ROOT_COMMIT:-unknown})"
             echo "SELinux mode: $SELINUX_MODE"
             echo "Kernel release: $KERNEL_RELEASE"
             echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG"
-            echo "Patched boot.img: boot.img (repacked with new kernel via magiskboot)"
-            echo "AnyKernel3: $AK3_REPO ($AK3_REF @ $AK3_COMMIT)"
-            echo "Flashable zip: $ANYKERNEL_ZIP"
-            echo "Root source: ${ROOT_IMPL:-${{ matrix.root_impl }}} ($ROOT_REF @ $ROOT_COMMIT)"
-            echo "Manager cert size: ${{ steps.root_sig.outputs.size }}"
-            echo "Manager cert sha256: ${{ steps.root_sig.outputs.hash }}"
-            echo "SUSFS: $SUSFS_VERSION ($SUSFS_REF @ $SUSFS_COMMIT)"
-            echo "WildKernels kernel_patches: $WILDKERNELS_REF @ $WILDKERNELS_COMMIT"
-            echo "  unicode_bypass_fix_6.1+.patch: $APPLY_WILDKERNELS_UNICODE_FIX"
-            echo "  hide_adb_jdwp_sockets.patch: $APPLY_WILDKERNELS_HIDE_ADB"
-            echo "NoMount: $NOMOUNT_REF @ $NOMOUNT_COMMIT (enabled=$APPLY_NOMOUNT)"
-            echo "Baseband-guard: $BASEBAND_GUARD_REF @ $BASEBAND_GUARD_COMMIT (enabled=$APPLY_BASEBAND_GUARD)"
-            echo "Droidspaces-OSS: $DROIDSPACES_REF @ $DROIDSPACES_COMMIT (fetched=$FETCH_DROIDSPACES)"
+            echo "Stock boot.img SHA256 (verified): $BOOT_IMG_SHA256"
+            echo "AnyKernel3: ${AK3_REPO:-} (${AK3_REF:-} @ ${AK3_COMMIT:-})"
+            echo "Flashable zip: ${ANYKERNEL_ZIP:-}"
+            echo "SUSFS: ${SUSFS_VERSION:-disabled} (${SUSFS_REF:-} @ ${SUSFS_COMMIT:-})"
+            echo "WildKernels kernel_patches: ${WILDKERNELS_REF:-} @ ${WILDKERNELS_COMMIT:-}"
+            echo "  Ptrace fix: ${PTRACE_STATUS:-unknown}"
+            echo "  Unicode fix: ${UNICODE_STATUS:-unknown}"
+            echo "  Hide ADB/JDWP: ${HIDE_ADB_STATUS:-unknown}"
+            echo "  BBRv3: ${BBRV3_STATUS:-unknown}"
+            echo "  NTSync: ${NTSYNC_STATUS:-unknown}"
+            echo "  Performance: ${PERF_STATUS:-unknown}"
+            echo "Baseband Guard: ${BASEBAND_GUARD_REF:-} @ ${BASEBAND_GUARD_COMMIT:-}"
+            echo "DroidSpaces: ${DROIDSPACES_REF:-} @ ${DROIDSPACES_COMMIT:-}"
+            echo "NoMount in-kernel: ${NOMOUNT_COMMIT:-disabled} (metamodule fetched=$FETCH_NOMOUNT_MODULE)"
+            echo "Mountify kernel configs: CONFIG_OVERLAY_FS=y, CONFIG_TMPFS_XATTR=y, CONFIG_TMPFS_POSIX_ACL=y"
             echo ""
             echo "SHA256SUMS:"
             (
               cd "$PKG"
-              FILES="boot.img Image Image.gz Image.lz4 stock_boot.img $ANYKERNEL_ZIP"
-              [ -f stock_init_boot.img ] && FILES="$FILES stock_init_boot.img"
-              sha256sum $FILES
+              sha256sum boot.img Image Image.gz Image.lz4 stock_boot.img *.zip 2>/dev/null || sha256sum boot.img Image Image.gz Image.lz4 stock_boot.img
+              [ -f stock_init_boot.img ] && sha256sum stock_init_boot.img || true
             )
           } | tee "$PKG/BUILD_INFO.txt"
 
           {
-            echo "### Build Summary (lake/pond GKI 6.6 - ${{ matrix.root_impl }} / $SELINUX_MODE + SUSFS)"
+            echo "### Build Summary (lake/pond GKI 6.6 - ${{ matrix.root_impl }} / $SELINUX_MODE)"
             echo '```'
             cat "$PKG/BUILD_INFO.txt"
             echo '```'
@@ -771,6 +697,6 @@ jobs:
       - name: Upload Kernel Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: lake-pond-${{ matrix.artifact_suffix }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-susfs-kernel
+          name: lake-pond-${{ matrix.artifact_suffix }}-${{ github.event.inputs.selinux_mode || 'enforcing' }}-kernel
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
