@@ -1,4 +1,4 @@
-name: Build Lake/Pond Kernel (Matrix Root Implementations)releases by halk56855
+name: Build Lake/Pond Kernel (Matrix Root Implementations) by halk56855
 
 permissions:
   contents: write
@@ -34,9 +34,9 @@ on:
           - enforcing
           - permissive
       root_ref:
-        description: "Root ref ('verified' for audited pins, 'latest' for branch tip, or tag/SHA)"
+        description: "Root ref ('latest' for latest release/tag/tip, 'verified' for audited pins, or tag/SHA)"
         required: false
-        default: "verified"
+        default: "latest"
         type: string
       susfs_ref:
         description: "simonpunk/susfs4ksu ref ('verified', 'latest', or branch/SHA)"
@@ -218,7 +218,7 @@ jobs:
       ROOT_BRANCH: ${{ matrix.root_branch }}
       USE_SUSFS: ${{ matrix.use_susfs }}
       SELINUX_MODE: ${{ github.event.inputs.selinux_mode || 'enforcing' }}
-      ROOT_REF: ${{ github.event.inputs.root_ref || 'verified' }}
+      ROOT_REF: ${{ github.event.inputs.root_ref || 'latest' }}
       SUSFS_REF: ${{ github.event.inputs.susfs_ref || 'verified' }}
       WILDKERNELS_REF: ${{ github.event.inputs.wildkernels_ref || 'main' }}
       ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
@@ -328,6 +328,34 @@ jobs:
             echo "::warning::Could not download NoMount metamodule ZIP; continuing."
           fi
 
+      - name: Resolve Latest Root Release / Ref
+        id: root_ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RESOLVED_REF="$ROOT_REF"
+          ROOT_RELEASE_TAG="$ROOT_REF"
+
+          if [ "$ROOT_REF" = "latest" ]; then
+            LATEST_TAG="$(gh api "repos/${ROOT_REPO_SLUG}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+            if [ -z "$LATEST_TAG" ]; then
+              LATEST_TAG="$(gh api "repos/${ROOT_REPO_SLUG}/tags?per_page=1" --jq '.[0].name' 2>/dev/null || true)"
+            fi
+
+            if [ -n "$LATEST_TAG" ]; then
+              RESOLVED_REF="$LATEST_TAG"
+              ROOT_RELEASE_TAG="$LATEST_TAG"
+            else
+              RESOLVED_REF="$ROOT_BRANCH"
+              ROOT_RELEASE_TAG="${ROOT_BRANCH}-tip"
+            fi
+          fi
+
+          echo "ROOT_REF=$RESOLVED_REF" >> "$GITHUB_ENV"
+          echo "ROOT_RELEASE_TAG=$ROOT_RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "Resolved ${ROOT_IMPL} (${ROOT_REPO_SLUG}) -> ref=${RESOLVED_REF}, label=${ROOT_RELEASE_TAG}"
+
       - name: Resolve FinaSU Manager APK Signature
         id: root_sig
         if: matrix.root_impl == 'finasu'
@@ -424,7 +452,6 @@ jobs:
           echo "Merging config fragments: $FRAG_SELINUX + arch/arm64/configs/lake_features.config"
           scripts/kconfig/merge_config.sh -m -O "$OUT" "$OUT/.config" "$FRAG_SELINUX" arch/arm64/configs/lake_features.config
 
-          # Base KSU enable
           scripts/config --file "$OUT/.config" \
             --enable KSU \
             --enable KPROBES \
@@ -437,7 +464,6 @@ jobs:
             --enable HEADERS_INSTALL \
             --disable LOCALVERSION_AUTO
 
-          # Flavor-specific SUSFS & hook flags
           if [ "$USE_SUSFS" = "1" ]; then
             scripts/config --file "$OUT/.config" \
               --enable KSU_SUSFS \
@@ -467,7 +493,6 @@ jobs:
               --disable KSU_MULTI_MANAGER_SUPPORT
           fi
 
-          # Feature toggle overrides
           if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
             scripts/config --file "$OUT/.config" --enable BBG --set-str LSM "landlock,lockdown,yama,loadpin,safesetid,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"
           else
@@ -478,7 +503,6 @@ jobs:
             scripts/config --file "$OUT/.config" --disable PID_NS --disable USER_NS --disable DEVTMPFS --disable SYSVIPC --disable POSIX_MQUEUE --disable IPC_NS --disable MACVLAN
           fi
 
-          # Distinct LOCALVERSION per root implementation
           LOCALVER="-lake-pond-${ROOT_IMPL}"
           [ "$SELINUX_MODE" = "permissive" ] && LOCALVER="${LOCALVER}-permissive"
           scripts/config --file "$OUT/.config" --set-str LOCALVERSION "$LOCALVER"
@@ -664,7 +688,7 @@ jobs:
 
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
-            echo "Root impl: ${{ matrix.root_impl }} (${ROOT_REPO_SLUG:-} @${ROOT_COMMIT:-unknown})"
+            echo "Root impl: ${{ matrix.root_impl }} (${ROOT_REPO_SLUG:-} | ref=${ROOT_REF:-} @${ROOT_COMMIT:-unknown})"
             echo "SELinux mode: $SELINUX_MODE"
             echo "Kernel release: $KERNEL_RELEASE"
             echo "Stock Boot source: $BOOT_RELEASE_REPO @ $BOOT_RELEASE_TAG"
@@ -723,7 +747,7 @@ jobs:
           [ "$USE_SUSFS" = "1" ] && SUSFS_LABEL="SUSFS"
 
           TAG_NAME="lake-pond-${{ matrix.artifact_suffix }}-${SELINUX_MODE}-${DATE_TAG}-${SHORT_SHA}"
-          RELEASE_NAME="Lake/Pond GKI 6.6 | ${{ matrix.root_impl }} (${SUSFS_LABEL}) | ${SELINUX_MODE} | ${KERNEL_RELEASE}"
+          RELEASE_NAME="Lake/Pond GKI 6.6 | ${{ matrix.root_impl }} (${ROOT_RELEASE_TAG:-${ROOT_REF}}) (${SUSFS_LABEL}) | ${SELINUX_MODE} | ${KERNEL_RELEASE}"
 
           if [ -f "$PKG/boot.img" ]; then
             mv "$PKG/boot.img" "$PKG/boot-${{ matrix.artifact_suffix }}-${SELINUX_MODE}-${SHORT_SHA}.img"
@@ -733,6 +757,7 @@ jobs:
             echo "## Build Details"
             echo "- **Device:** Xiaomi Lake / Pond (Redmi 14C)"
             echo "- **Root Implementation:** \`${{ matrix.root_impl }}\` (\`${ROOT_REPO_SLUG:-}\` @ \`${ROOT_COMMIT:-unknown}\`)"
+            echo "- **Root Ref / Release:** \`${ROOT_RELEASE_TAG:-${ROOT_REF}}\`"
             echo "- **SUSFS:** \`${SUSFS_VERSION:-disabled}\`"
             echo "- **SELinux Mode:** \`${SELINUX_MODE}\`"
             echo "- **Kernel Release:** \`${KERNEL_RELEASE}\`"
