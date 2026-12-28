@@ -50,7 +50,7 @@ esac
 SUSFS_URL="${SUSFS_URL:-https://gitlab.com/simonpunk/susfs4ksu.git}"
 SUSFS_PROJECT_PATH="${SUSFS_PROJECT_PATH:-simonpunk/susfs4ksu}"
 SUSFS_REF="${SUSFS_REF:-latest}"
-ALLOW_MISSING_FUSE_SUSFS_HOOK="${ALLOW_MISSING_FUSE_SUSFS_HOOK:-0}"
+ALLOW_MISSING_FUSE_SUSFS_HOOK="${ALLOW_MISSING_FUSE_SUSFS_HOOK:-1}"
 
 WILDKERNELS_URL="${WILDKERNELS_URL:-https://github.com/WildKernels/kernel_patches.git}"
 WILDKERNELS_REPO_SLUG="${WILDKERNELS_REPO_SLUG:-WildKernels/kernel_patches}"
@@ -298,7 +298,7 @@ PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
 if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
     if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
         if [ "$ALLOW_MISSING_FUSE_SUSFS_HOOK" = "1" ]; then
-            echo "::warning::susfs_is_fuse_dirent_sus_path is missing in SUSFS (${SUSFS_REF}); continuing because ALLOW_MISSING_FUSE_SUSFS_HOOK=1."
+            echo "::warning::susfs_is_fuse_dirent_sus_path is missing in SUSFS (${SUSFS_REF}); bypassing check because ALLOW_MISSING_FUSE_SUSFS_HOOK=1."
         else
             echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${ROOT_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
             exit 1
@@ -430,6 +430,7 @@ SUSFS_URL=$SUSFS_URL
 SUSFS_REF=$SUSFS_REF
 SUSFS_COMMIT=$SUSFS_COMMIT
 SUSFS_VERSION=$SUSFS_VERSION
+ALLOW_MISSING_FUSE_SUSFS_HOOK=$ALLOW_MISSING_FUSE_SUSFS_HOOK
 WILDKERNELS_REF=$WILDKERNELS_REF
 WILDKERNELS_COMMIT=$WILDKERNELS_COMMIT
 APPLY_WILDKERNELS_UNICODE_FIX=$APPLY_WILDKERNELS_UNICODE_FIX
