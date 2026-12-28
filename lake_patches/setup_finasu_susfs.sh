@@ -206,68 +206,116 @@ find_susfs_patch() {
 patch_missing_fuse_susfs_hook() {
     local path_hide_c="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
     local susfs_h="$KERNEL_DIR/include/linux/susfs.h"
+    local out_dir="${OUT_DIR:-/home/runner/work/_temp/out-finasu}"
 
     [ -f "$path_hide_c" ] || return 0
     grep -qw "susfs_is_fuse_dirent_sus_path" "$path_hide_c" || return 0
 
-    if [ -f "$susfs_h" ] && ! grep -qw "susfs_is_fuse_dirent_sus_path" "$susfs_h"; then
-        python3 - "$path_hide_c" "$susfs_h" <<'PY'
+    python3 - "$path_hide_c" "$susfs_h" <<'PY'
 import pathlib, re, sys
 
 hide_path = pathlib.Path(sys.argv[1])
 hdr_path = pathlib.Path(sys.argv[2])
 
-hide_src = hide_path.read_text(encoding="utf-8")
-hdr_src = hdr_path.read_text(encoding="utf-8")
+src = hide_path.read_text(encoding="utf-8")
 
-# Inspect call sites to detect arity/style if possible
-calls = re.findall(r"susfs_is_fuse_dirent_sus_path\s*\(([^)]*)\)", hide_src)
-argc = 1
-if calls:
-    args = [a.strip() for a in calls[0].split(",") if a.strip()]
-    argc = max(1, len(args))
+# 1) Remove any forward extern declaration of susfs_is_fuse_dirent_sus_path
+src_clean = re.sub(
+    r'^\s*(?:extern\s+)?[a-zA-Z0-9_\s\*]+?\bsusfs_is_fuse_dirent_sus_path\s*\([^;]*\)\s*;\s*\n',
+    '',
+    src,
+    flags=re.M,
+)
 
-if argc == 1:
-    stub = """
-#ifndef CONFIG_KSU_SUSFS_HAS_FUSE_DIRENT_HOOK
-static inline bool susfs_is_fuse_dirent_sus_path(const void *arg0)
-{
-\t(void)arg0;
-\treturn false;
-}
+# 2) Detect call argument count around ph_filldir / first call site
+call_matches = re.findall(r'\bsusfs_is_fuse_dirent_sus_path\s*\(([^;]*?)\)\s*(?=[;\n\)\}&|])', src_clean, flags=re.S)
+argc = 0
+if call_matches:
+    raw = call_matches[0].strip()
+    if raw:
+        depth = 0
+        parts = 1
+        for ch in raw:
+            if ch in '([{':
+                depth += 1
+            elif ch in ')]}':
+                depth -= 1
+            elif ch == ',' and depth == 0:
+                parts += 1
+        argc = parts
+
+# 3) Replace direct calls with balanced dummy calls or fallback macro in path_hide.c
+def replace_calls(text: str) -> str:
+    out = []
+    i = 0
+    token = "susfs_is_fuse_dirent_sus_path"
+    n = len(text)
+    while i < n:
+        idx = text.find(token, i)
+        if idx == -1:
+            out.append(text[i:])
+            break
+        # Check word boundary
+        prev_ok = (idx == 0) or (not (text[idx - 1].isalnum() or text[idx - 1] == '_'))
+        after_pos = idx + len(token)
+        next_ok = (after_pos >= n) or (not (text[after_pos].isalnum() or text[after_pos] == '_'))
+        if not (prev_ok and next_ok):
+            out.append(text[i:after_pos])
+            i = after_pos
+            continue
+        # Skip whitespace to '('
+        j = after_pos
+        while j < n and text[j].isspace():
+            j += 1
+        if j < n and text[j] == '(':
+            depth = 0
+            k = j
+            while k < n:
+                if text[k] == '(':
+                    depth += 1
+                elif text[k] == ')':
+                    depth -= 1
+                    if depth == 0:
+                        k += 1
+                        break
+                k += 1
+            out.append(text[i:idx])
+            out.append("false")
+            i = k
+        else:
+            out.append(text[i:after_pos])
+            i = after_pos
+    return "".join(out)
+
+src_patched = replace_calls(src_clean)
+if src_patched != src:
+    hide_path.write_text(src_patched, encoding="utf-8")
+    print(f"Patched {hide_path} (bypassed {len(call_matches)} call site(s) for build test)")
+
+# 4) Also guard susfs.h if present so any other TU won't fail link if referenced
+if hdr_path.exists():
+    hdr_src = hdr_path.read_text(encoding="utf-8")
+    if "susfs_is_fuse_dirent_sus_path" not in hdr_src:
+        guard = "#endif\n"
+        stub = """
+#ifndef KSU_SUSFS_FUSE_DIRENT_STUB_DEFINED
+#define KSU_SUSFS_FUSE_DIRENT_STUB_DEFINED
+static inline bool susfs_is_fuse_dirent_sus_path_stub(void) { return false; }
 #endif
 """
-elif argc == 2:
-    stub = """
-#ifndef CONFIG_KSU_SUSFS_HAS_FUSE_DIRENT_HOOK
-static inline bool susfs_is_fuse_dirent_sus_path(const void *arg0, size_t arg1)
-{
-\t(void)arg0;
-\t(void)arg1;
-\treturn false;
-}
-#endif
-"""
-else:
-    stub = """
-#ifndef CONFIG_KSU_SUSFS_HAS_FUSE_DIRENT_HOOK
-static inline bool susfs_is_fuse_dirent_sus_path(const void *arg0, size_t arg1, unsigned int arg2)
-{
-\t(void)arg0;
-\t(void)arg1;
-\t(void)arg2;
-\treturn false;
-}
-#endif
-"""
-
-guard = "#endif\n"
-if "susfs_is_fuse_dirent_sus_path" not in hdr_src and guard in hdr_src:
-    idx = hdr_src.rfind(guard)
-    hdr_path.write_text(hdr_src[:idx] + stub + hdr_src[idx:], encoding="utf-8")
-    print(f"Inserted FUSE SUSFS stub (argc={argc}) into {hdr_path}")
+        idx = hdr_src.rfind(guard)
+        if idx != -1:
+            hdr_path.write_text(hdr_src[:idx] + stub + hdr_src[idx:], encoding="utf-8")
 PY
-    fi
+
+    rm -f "$out_dir/drivers/kernelsu/feature/path_hide.o" \
+          "$out_dir/drivers/kernelsu/built-in.a" \
+          "$out_dir/drivers/built-in.a" \
+          "$out_dir/built-in.a" \
+          "$out_dir/vmlinux.a" \
+          "$out_dir/vmlinux.o" \
+          "$out_dir/.tmp_vmlinux.btf" \
+          "$out_dir/.btf.vmlinux.bin.o" 2>/dev/null || true
 }
 
 apply_force_module_version() {
@@ -365,7 +413,7 @@ PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
 if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
     if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
         if [ "$ALLOW_MISSING_FUSE_SUSFS_HOOK" = "1" ]; then
-            echo "::warning::susfs_is_fuse_dirent_sus_path is missing in SUSFS (${SUSFS_REF}); inserting stub for build test."
+            echo "::warning::susfs_is_fuse_dirent_sus_path is missing in SUSFS (${SUSFS_REF}); bypassing in path_hide.c for build test."
             patch_missing_fuse_susfs_hook
         else
             echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${ROOT_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
