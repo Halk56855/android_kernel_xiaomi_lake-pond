@@ -522,6 +522,7 @@ jobs:
           OUT="$RUNNER_TEMP/out-${{ matrix.root_impl }}"
           PKG="$RUNNER_TEMP/artifacts"
           META_FILE="$RUNNER_TEMP/versions-${{ matrix.root_impl }}.env"
+          EXT_DIR="$RUNNER_TEMP/kernel_ext-${{ matrix.root_impl }}"
           mkdir -p "$PKG"
 
           for sym in susfs_init susfs_add_sus_type susfs_add_sus_avd_allowed_by_type; do
@@ -536,7 +537,28 @@ jobs:
           [ -f "$OUT/Module.symvers" ] && cp "$OUT/Module.symvers" "$PKG/" || true
           [ -f "$OUT/vmlinux.symvers" ] && cp "$OUT/vmlinux.symvers" "$PKG/" || true
 
-          source "$META_FILE"
+          if [ -f "$META_FILE" ]; then
+            set -a
+            # shellcheck disable=SC1090
+            source "$META_FILE"
+            set +a
+          fi
+
+          if [ -z "${WILDKERNELS_COMMIT:-}" ] && [ -d "$EXT_DIR/kernel_patches/.git" ]; then
+            WILDKERNELS_COMMIT="$(git -C "$EXT_DIR/kernel_patches" rev-parse --short HEAD 2>/dev/null || true)"
+          fi
+
+          ROOT_COMMIT="${ROOT_COMMIT:-unknown}"
+          SUSFS_VERSION="${SUSFS_VERSION:-unknown}"
+          SUSFS_COMMIT="${SUSFS_COMMIT:-unknown}"
+          WILDKERNELS_COMMIT="${WILDKERNELS_COMMIT:-N/A}"
+          NOMOUNT_REF="${NOMOUNT_REF:-N/A}"
+          NOMOUNT_COMMIT="${NOMOUNT_COMMIT:-N/A}"
+          BASEBAND_GUARD_REF="${BASEBAND_GUARD_REF:-N/A}"
+          BASEBAND_GUARD_COMMIT="${BASEBAND_GUARD_COMMIT:-N/A}"
+          DROIDSPACES_REF="${DROIDSPACES_REF:-N/A}"
+          DROIDSPACES_COMMIT="${DROIDSPACES_COMMIT:-N/A}"
+
           KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
           {
             echo "Root impl: ${{ matrix.root_impl }}"
