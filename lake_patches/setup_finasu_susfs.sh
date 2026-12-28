@@ -203,6 +203,73 @@ find_susfs_patch() {
     find "$susfs_dir/kernel_patches" -maxdepth 2 -type f \( -name '*android15*6.6*.patch' -o -name '*6.6*.patch' \) | head -n 1 || true
 }
 
+patch_missing_fuse_susfs_hook() {
+    local path_hide_c="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
+    local susfs_h="$KERNEL_DIR/include/linux/susfs.h"
+
+    [ -f "$path_hide_c" ] || return 0
+    grep -qw "susfs_is_fuse_dirent_sus_path" "$path_hide_c" || return 0
+
+    if [ -f "$susfs_h" ] && ! grep -qw "susfs_is_fuse_dirent_sus_path" "$susfs_h"; then
+        python3 - "$path_hide_c" "$susfs_h" <<'PY'
+import pathlib, re, sys
+
+hide_path = pathlib.Path(sys.argv[1])
+hdr_path = pathlib.Path(sys.argv[2])
+
+hide_src = hide_path.read_text(encoding="utf-8")
+hdr_src = hdr_path.read_text(encoding="utf-8")
+
+# Inspect call sites to detect arity/style if possible
+calls = re.findall(r"susfs_is_fuse_dirent_sus_path\s*\(([^)]*)\)", hide_src)
+argc = 1
+if calls:
+    args = [a.strip() for a in calls[0].split(",") if a.strip()]
+    argc = max(1, len(args))
+
+if argc == 1:
+    stub = """
+#ifndef CONFIG_KSU_SUSFS_HAS_FUSE_DIRENT_HOOK
+static inline bool susfs_is_fuse_dirent_sus_path(const void *arg0)
+{
+\t(void)arg0;
+\treturn false;
+}
+#endif
+"""
+elif argc == 2:
+    stub = """
+#ifndef CONFIG_KSU_SUSFS_HAS_FUSE_DIRENT_HOOK
+static inline bool susfs_is_fuse_dirent_sus_path(const void *arg0, size_t arg1)
+{
+\t(void)arg0;
+\t(void)arg1;
+\treturn false;
+}
+#endif
+"""
+else:
+    stub = """
+#ifndef CONFIG_KSU_SUSFS_HAS_FUSE_DIRENT_HOOK
+static inline bool susfs_is_fuse_dirent_sus_path(const void *arg0, size_t arg1, unsigned int arg2)
+{
+\t(void)arg0;
+\t(void)arg1;
+\t(void)arg2;
+\treturn false;
+}
+#endif
+"""
+
+guard = "#endif\n"
+if "susfs_is_fuse_dirent_sus_path" not in hdr_src and guard in hdr_src:
+    idx = hdr_src.rfind(guard)
+    hdr_path.write_text(hdr_src[:idx] + stub + hdr_src[idx:], encoding="utf-8")
+    print(f"Inserted FUSE SUSFS stub (argc={argc}) into {hdr_path}")
+PY
+    fi
+}
+
 apply_force_module_version() {
     local mod_c="$KERNEL_DIR/kernel/module.c"
     [ -f "$mod_c" ] || { echo "::warning::kernel/module.c not found; skipping force module version patch."; return 0; }
@@ -298,7 +365,8 @@ PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
 if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
     if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
         if [ "$ALLOW_MISSING_FUSE_SUSFS_HOOK" = "1" ]; then
-            echo "::warning::susfs_is_fuse_dirent_sus_path is missing in SUSFS (${SUSFS_REF}); bypassing check because ALLOW_MISSING_FUSE_SUSFS_HOOK=1."
+            echo "::warning::susfs_is_fuse_dirent_sus_path is missing in SUSFS (${SUSFS_REF}); inserting stub for build test."
+            patch_missing_fuse_susfs_hook
         else
             echo "ERROR: susfs_is_fuse_dirent_sus_path is required by FinaSU (${ROOT_REF}) but missing from SUSFS (${SUSFS_REF})." >&2
             exit 1
