@@ -1,0 +1,416 @@
+name: Build Lake/Pond Kernel (No-Root / Vanilla) by halk56855
+
+permissions:
+  contents: write
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      selinux_mode:
+        description: "SELinux mode"
+        required: false
+        default: "enforcing"
+        type: choice
+        options:
+          - enforcing
+          - permissive
+      defconfig_target:
+        description: "Base defconfig in arch/arm64/configs"
+        required: false
+        default: "lake_defconfig"
+        type: choice
+        options:
+          - lake_defconfig
+          - defconfig
+          - gki_defconfig
+      wildkernels_ref:
+        description: "WildKernels/kernel_patches ref"
+        required: false
+        default: "main"
+        type: string
+      anykernel_repo:
+        description: "AnyKernel3 git repository URL"
+        required: false
+        default: "https://github.com/Halk56855/AnyKernel3.git"
+        type: string
+      anykernel_ref:
+        description: "AnyKernel3 branch/tag/commit (e.g. Redmi-14c)"
+        required: false
+        default: "Redmi-14c"
+        type: string
+      boot_release_repo:
+        description: "GitHub repo hosting the stock Boot release"
+        required: false
+        default: "Halk56855/android_kernel_xiaomi_lake-pond"
+        type: string
+      boot_release_tag:
+        description: "Release tag containing boot.img and init_boot.img"
+        required: false
+        default: "Boot"
+        type: string
+      boot_img_sha256:
+        description: "Expected SHA256 digest of stock boot.img"
+        required: false
+        default: "c380bba6a2673c99025a2383c0563de4aab083aa8d73158dad1f5c2e0975a126"
+        type: string
+      apply_wildkernels_unicode_fix:
+        description: "Apply WildKernels unicode_bypass_fix_6.1+.patch"
+        required: false
+        default: true
+        type: boolean
+      apply_wildkernels_ptrace_fix:
+        description: "Ensure Ptrace leak fix is present"
+        required: false
+        default: true
+        type: boolean
+      apply_bbrv3:
+        description: "Apply WildKernels BBRv3 TCP congestion backport for 6.6"
+        required: false
+        default: true
+        type: boolean
+      apply_ntsync:
+        description: "Apply WildKernels NTSync patches and enable CONFIG_NTSYNC"
+        required: false
+        default: true
+        type: boolean
+      apply_perf:
+        description: "Apply WildKernels performance patches"
+        required: false
+        default: true
+        type: boolean
+      apply_baseband_guard:
+        description: "Integrate vc-teahouse/Baseband-guard partition protection"
+        required: false
+        default: false
+        type: boolean
+      apply_droidspaces:
+        description: "Apply DroidSpaces container runtime patches & configs"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    name: Build arm64 GKI 6.6 (no-root - ${{ inputs.selinux_mode || 'enforcing' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    env:
+      GIT_TERMINAL_PROMPT: "0"
+      ROOT_IMPL: "none"
+      USE_SUSFS: "0"
+      SELINUX_MODE: ${{ github.event.inputs.selinux_mode || 'enforcing' }}
+      DEFCONFIG_TARGET: ${{ github.event.inputs.defconfig_target || 'lake_defconfig' }}
+      WILDKERNELS_REF: ${{ github.event.inputs.wildkernels_ref || 'main' }}
+      ANYKERNEL_REPO: ${{ github.event.inputs.anykernel_repo || 'https://github.com/Halk56855/AnyKernel3.git' }}
+      ANYKERNEL_REF: ${{ github.event.inputs.anykernel_ref || 'Redmi-14c' }}
+      BOOT_RELEASE_REPO: ${{ github.event.inputs.boot_release_repo || 'Halk56855/android_kernel_xiaomi_lake-pond' }}
+      BOOT_RELEASE_TAG: ${{ github.event.inputs.boot_release_tag || 'Boot' }}
+      BOOT_IMG_SHA256: ${{ github.event.inputs.boot_img_sha256 || 'c380bba6a2673c99025a2383c0563de4aab083aa8d73158dad1f5c2e0975a126' }}
+      APPLY_WILDKERNELS_UNICODE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_unicode_fix) && '0' || '1' }}
+      APPLY_WILDKERNELS_PTRACE_FIX: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_wildkernels_ptrace_fix) && '0' || '1' }}
+      APPLY_BBRV3: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_bbrv3) && '0' || '1' }}
+      APPLY_NTSYNC: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_ntsync) && '0' || '1' }}
+      APPLY_PERF: ${{ (github.event_name == 'workflow_dispatch' && !inputs.apply_perf) && '0' || '1' }}
+      APPLY_BASEBAND_GUARD: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_baseband_guard) && '1' || '0' }}
+      APPLY_DROIDSPACES: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply_droidspaces) && '1' || '0' }}
+
+    steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Build Dependencies & Clang 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl file flex git jq unzip zip \
+            clang-18 lld-18 llvm-18 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            libelf-dev libncurses-dev libssl-dev lz4 pahole \
+            python3 rsync tar xz-utils zlib1g-dev
+
+      - name: Setup Clang 18 Toolchain & ccache
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang/bin"
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip llvm-as llvm-ranlib; do
+            if [ -x "/usr/bin/${tool}-18" ]; then
+              ln -sf "/usr/bin/${tool}-18" "$RUNNER_TEMP/clang/bin/${tool}"
+            elif [ -x "/usr/bin/${tool}" ]; then
+              ln -sf "/usr/bin/${tool}" "$RUNNER_TEMP/clang/bin/${tool}"
+            fi
+          done
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache-noroot-${SELINUX_MODE}" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache-noroot-${{ github.event.inputs.selinux_mode || 'enforcing' }}
+          key: ccache-lake-6.6-noroot-${{ github.event.inputs.selinux_mode || 'enforcing' }}-${{ hashFiles('arch/arm64/configs/lake_defconfig', 'arch/arm64/configs/lake_features.config') }}
+          restore-keys: |
+            ccache-lake-6.6-noroot-
+
+      - name: Download & Verify Stock boot.img & init_boot.img
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BOOT_DIR="$RUNNER_TEMP/stock_boot"
+          PKG="$RUNNER_TEMP/artifacts"
+          mkdir -p "$BOOT_DIR" "$PKG"
+
+          gh release download "$BOOT_RELEASE_TAG" \
+            -R "$BOOT_RELEASE_REPO" \
+            --pattern 'boot.img' \
+            --pattern 'init_boot.img' \
+            --dir "$BOOT_DIR" \
+            --clobber
+
+          test -s "$BOOT_DIR/boot.img" || { echo "ERROR: boot.img missing or empty" >&2; exit 1; }
+
+          ACTUAL_SHA256="$(sha256sum "$BOOT_DIR/boot.img" | awk '{print $1}')"
+          EXPECTED_SHA256="$(echo "$BOOT_IMG_SHA256" | tr '[:upper:]' '[:lower:]' | sed 's/^sha256://')"
+          if [ -n "$EXPECTED_SHA256" ] && [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "ERROR: boot.img SHA256 mismatch! expected=$EXPECTED_SHA256 actual=$ACTUAL_SHA256" >&2
+            exit 1
+          fi
+
+          cp "$BOOT_DIR/boot.img" "$PKG/stock_boot.img"
+          if [ -s "$BOOT_DIR/init_boot.img" ]; then
+            cp "$BOOT_DIR/init_boot.img" "$PKG/stock_init_boot.img"
+          fi
+
+      - name: Generate and Configure No-Root Kernel Config
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out-noroot"
+          mkdir -p "$OUT"
+
+          MAKE_CFG=(
+            O="$OUT"
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CC="ccache clang"
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            READELF=llvm-readelf
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
+
+          make "${MAKE_CFG[@]}" "$DEFCONFIG_TARGET"
+
+          if [ -f "arch/arm64/configs/lake_features.config" ]; then
+            scripts/kconfig/merge_config.sh -m -O "$OUT" "$OUT/.config" arch/arm64/configs/lake_features.config
+          fi
+
+          # تعطيل أي إعدادات خاصة بالروت أو SUSFS
+          scripts/config --file "$OUT/.config" \
+            --disable KSU \
+            --disable KSU_SUSFS \
+            --disable KSU_HOOK_SUSFS_INLINE \
+            --disable KSU_HOOK_TRACEPOINT \
+            --disable KSU_DYNAMIC_MANAGER \
+            --disable KSU_MULTI_MANAGER_SUPPORT \
+            --enable HEADERS_INSTALL \
+            --disable LOCALVERSION_AUTO
+
+          if [ "$SELINUX_MODE" = "permissive" ]; then
+            scripts/config --file "$OUT/.config" --disable SECURITY_SELINUX_DEVELOP
+          fi
+
+          if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
+            scripts/config --file "$OUT/.config" --enable BBG --set-str LSM "landlock,lockdown,yama,loadpin,safesetid,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"
+          else
+            scripts/config --file "$OUT/.config" --disable BBG --set-str LSM "landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,bpf"
+          fi
+
+          [ "$APPLY_NTSYNC" = "1" ] && scripts/config --file "$OUT/.config" --enable NTSYNC || scripts/config --file "$OUT/.config" --disable NTSYNC
+
+          if [ "$APPLY_DROIDSPACES" != "1" ]; then
+            scripts/config --file "$OUT/.config" --disable PID_NS --disable USER_NS --disable DEVTMPFS --disable SYSVIPC --disable POSIX_MQUEUE --disable IPC_NS --disable MACVLAN
+          fi
+
+          LOCALVER="-lake-pond-noroot"
+          [ "$SELINUX_MODE" = "permissive" ] && LOCALVER="${LOCALVER}-permissive"
+          scripts/config --file "$OUT/.config" --set-str LOCALVERSION "$LOCALVER"
+
+          make "${MAKE_CFG[@]}" olddefconfig
+
+          # تأكيد عدم وجود KSU مفعّل
+          if grep -qE '^CONFIG_KSU(=y|=m)' "$OUT/.config"; then
+            echo "ERROR: CONFIG_KSU is still enabled!" >&2
+            exit 1
+          fi
+          echo "Verified: No-Root (vanilla) config."
+
+      - name: Install UAPI Headers & Build Kernel Images
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out-noroot"
+          MAKE_ARGS=(
+            O="$OUT"
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CC="ccache clang"
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            READELF=llvm-readelf
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
+
+          ccache -z
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" headers
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image Image.gz Image.lz4
+          ccache -s
+
+      - name: Repack Stock boot.img with New Kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out-noroot"
+          PKG="$RUNNER_TEMP/artifacts"
+          BOOT_WORK="$RUNNER_TEMP/boot_repack"
+          BOOT_SRC="$RUNNER_TEMP/stock_boot/boot.img"
+          mkdir -p "$BOOT_WORK" "$PKG"
+
+          MAGISK_TMP="$RUNNER_TEMP/magisk_dl"
+          mkdir -p "$MAGISK_TMP"
+          gh release download -R topjohnwu/Magisk --pattern 'Magisk-*.apk' --dir "$MAGISK_TMP" --clobber
+          MAGISK_APK="$(find "$MAGISK_TMP" -name 'Magisk-*.apk' | head -n 1)"
+          unzip -j -o "$MAGISK_APK" "lib/x86_64/libmagiskboot.so" -d "$BOOT_WORK"
+          mv "$BOOT_WORK/libmagiskboot.so" "$BOOT_WORK/magiskboot"
+          chmod +x "$BOOT_WORK/magiskboot"
+          rm -rf "$MAGISK_TMP"
+
+          cd "$BOOT_WORK"
+          ./magiskboot unpack "$BOOT_SRC"
+
+          if [ -f kernel ] && file kernel | grep -qi "gzip"; then
+            cp "$OUT/arch/arm64/boot/Image.gz" kernel
+          elif [ -f kernel ] && file kernel | grep -qi "lz4"; then
+            cp "$OUT/arch/arm64/boot/Image.lz4" kernel
+          else
+            cp "$OUT/arch/arm64/boot/Image" kernel
+          fi
+
+          ./magiskboot repack "$BOOT_SRC" "$PKG/boot.img"
+
+      - name: Package AnyKernel3 Flashable Zip
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out-noroot"
+          PKG="$RUNNER_TEMP/artifacts"
+          AK3_DIR="$RUNNER_TEMP/anykernel3"
+          mkdir -p "$PKG"
+
+          git clone --depth=1 --branch "$ANYKERNEL_REF" "$ANYKERNEL_REPO" "$AK3_DIR"
+          rm -rf "$AK3_DIR/.git" "$AK3_DIR/Image" "$AK3_DIR/Image.gz" "$AK3_DIR/Image.lz4" "$AK3_DIR/dtb" "$AK3_DIR/dtbo.img" "$AK3_DIR/boot.img"
+
+          KERNEL_IMG="$OUT/arch/arm64/boot/Image"
+          if [ -f "$AK3_DIR/anykernel.sh" ] && grep -qE 'Image\.lz4' "$AK3_DIR/anykernel.sh"; then
+            KERNEL_IMG="$OUT/arch/arm64/boot/Image.lz4"
+          elif [ -f "$AK3_DIR/anykernel.sh" ] && grep -qE 'Image\.gz' "$AK3_DIR/anykernel.sh"; then
+            KERNEL_IMG="$OUT/arch/arm64/boot/Image.gz"
+          fi
+          cp "$KERNEL_IMG" "$AK3_DIR/"
+
+          KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
+          ZIP_NAME="AnyKernel3-lake-pond-noroot-${SELINUX_MODE}-${KERNEL_RELEASE}-${GITHUB_SHA::7}.zip"
+          (cd "$AK3_DIR" && zip -r9 "$PKG/$ZIP_NAME" . -x '*.git*')
+
+      - name: Verify Build & Prepare Release Metadata
+        id: release_meta
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out-noroot"
+          PKG="$RUNNER_TEMP/artifacts"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          DATE_TAG="$(date -u +%Y%m%d)"
+          KERNEL_RELEASE="$(cat "$OUT/include/config/kernel.release")"
+
+          cp "$OUT/arch/arm64/boot/Image" "$PKG/"
+          cp "$OUT/arch/arm64/boot/Image.gz" "$PKG/"
+          cp "$OUT/arch/arm64/boot/Image.lz4" "$PKG/"
+          cp "$OUT/System.map" "$PKG/"
+          cp "$OUT/.config" "$PKG/kernel.config"
+
+          if [ -f "$PKG/boot.img" ]; then
+            mv "$PKG/boot.img" "$PKG/boot-noroot-${SELINUX_MODE}-${SHORT_SHA}.img"
+          fi
+
+          {
+            echo "Root impl: none (vanilla / no-root)"
+            echo "Base defconfig: $DEFCONFIG_TARGET"
+            echo "SELinux mode: $SELINUX_MODE"
+            echo "Kernel release: $KERNEL_RELEASE"
+            echo "Commit: $SHORT_SHA"
+            echo ""
+            echo "SHA256SUMS:"
+            (cd "$PKG" && sha256sum *.zip boot-*.img Image Image.gz Image.lz4 stock_boot.img 2>/dev/null || true)
+          } | tee "$PKG/BUILD_INFO.txt"
+
+          TAG_NAME="lake-pond-noroot-${SELINUX_MODE}-${DATE_TAG}-${SHORT_SHA}"
+          RELEASE_NAME="Lake/Pond GKI 6.6 | No-Root (Vanilla) | ${SELINUX_MODE} | ${KERNEL_RELEASE}"
+
+          {
+            echo "## Build Details"
+            echo "- **Device:** Xiaomi Lake / Pond (Redmi 14C)"
+            echo "- **Root:** \`None (No-Root / Vanilla)\`"
+            echo "- **Base Config:** \`${DEFCONFIG_TARGET}\`"
+            echo "- **SELinux Mode:** \`${SELINUX_MODE}\`"
+            echo "- **Kernel Release:** \`${KERNEL_RELEASE}\`"
+            echo ""
+            echo '```text'
+            cat "$PKG/BUILD_INFO.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/release_body.md"
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
+          echo "body_path=$RUNNER_TEMP/release_body.md" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag_name }}
+          name: ${{ steps.release_meta.outputs.release_name }}
+          body_path: ${{ steps.release_meta.outputs.body_path }}
+          draft: false
+          prerelease: false
+          make_latest: "false"
+          files: |
+            ${{ runner.temp }}/artifacts/*.zip
+            ${{ runner.temp }}/artifacts/boot-*.img
+            ${{ runner.temp }}/artifacts/BUILD_INFO.txt
+            ${{ runner.temp }}/artifacts/stock_boot.img
+            ${{ runner.temp }}/artifacts/stock_init_boot.img
