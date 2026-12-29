@@ -112,7 +112,7 @@ retry() {
     until [ "$n" -ge 5 ]; do
         "$@" && return 0
         n=$((n + 1))
-        echo "retry $n/5 failed for:$*" >&2
+        echo "retry $n/5 failed for: $*" >&2
         sleep 5
     done
     return 1
@@ -124,7 +124,9 @@ is_sha() {
 
 sanitize_ref() {
     local r="${1:-}"
-    if [[ "$r" == *"{"* \vert{}\vert{} "$r" == *"Not Found"* || "$r" == *$'\n'* || "$r" == *$'\r'* ]]; then
+    local lf=$'\n'
+    local cr=$'\r'
+    if [[ "$r" == *"{"* || "$r" == *"Not Found"* || "$r" == *"$lf"* || "$r" == *"$cr"* ]]; then
         echo ""
     else
         printf '%s' "$r"
@@ -133,7 +135,8 @@ sanitize_ref() {
 
 clone_checkout() {
     local url="$1"
-    local ref="$(sanitize_ref "${2:-}")"
+    local ref
+    ref="$(sanitize_ref "${2:-}")"
     local dest="$3"
     local fallback_branch="${4:-}"
 
@@ -189,7 +192,7 @@ PY
 
 apply_force_module_version() {
     local mod_c="$KERNEL_DIR/kernel/module/main.c"
-    [ -f "$mod_c" ] \vert{}\vert{} mod_c="$KERNEL_DIR/kernel/module.c"
+    [ -f "$mod_c" ] || mod_c="$KERNEL_DIR/kernel/module.c"
     [ -f "$mod_c" ] || return 0
     grep -q "but ignore" "$mod_c" && return 0
 
