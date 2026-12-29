@@ -112,7 +112,7 @@ retry() {
     until [ "$n" -ge 5 ]; do
         "$@" && return 0
         n=$((n + 1))
-        echo "retry $n/5 failed for: $*" >&2
+        echo "retry $n/5 failed for:$*" >&2
         sleep 5
     done
     return 1
@@ -122,9 +122,18 @@ is_sha() {
     [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]]
 }
 
+sanitize_ref() {
+    local r="${1:-}"
+    if [[ "$r" == *"{"* \vert{}\vert{} "$r" == *"Not Found"* || "$r" == *$'\n'* || "$r" == *$'\r'* ]]; then
+        echo ""
+    else
+        printf '%s' "$r"
+    fi
+}
+
 clone_checkout() {
     local url="$1"
-    local ref="$2"
+    local ref="$(sanitize_ref "${2:-}")"
     local dest="$3"
     local fallback_branch="${4:-}"
 
@@ -166,7 +175,6 @@ ensure_susfs_kconfig_defaults() {
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 txt = p.read_text(encoding="utf-8")
-# Make KSU_SUSFS default y when SUSFS is enabled in script if not already set
 if "default y" not in txt and "config KSU_SUSFS" in txt:
     txt = re.sub(
         r'(config KSU_SUSFS\n(?:\s+bool[^\n]*\n))',
@@ -181,7 +189,7 @@ PY
 
 apply_force_module_version() {
     local mod_c="$KERNEL_DIR/kernel/module/main.c"
-    [ -f "$mod_c" ] || mod_c="$KERNEL_DIR/kernel/module.c"
+    [ -f "$mod_c" ] \vert{}\vert{} mod_c="$KERNEL_DIR/kernel/module.c"
     [ -f "$mod_c" ] || return 0
     grep -q "but ignore" "$mod_c" && return 0
 
@@ -211,7 +219,7 @@ fi
 # ------------------------------------------------------------------------------
 # [2/8] Root implementation checkout & symlink
 # ------------------------------------------------------------------------------
-EFFECTIVE_ROOT_REF="$ROOT_REF"
+EFFECTIVE_ROOT_REF="$(sanitize_ref "$ROOT_REF")"
 if [ -z "$EFFECTIVE_ROOT_REF" ] || [ "$EFFECTIVE_ROOT_REF" = "verified" ]; then
     if [ -n "$ROOT_VERIFIED_PIN" ]; then
         EFFECTIVE_ROOT_REF="$ROOT_VERIFIED_PIN"
@@ -276,7 +284,7 @@ SUSFS_VERSION="disabled"
 EFFECTIVE_SUSFS_REF="disabled"
 
 if [ "$USE_SUSFS" = "1" ]; then
-    EFFECTIVE_SUSFS_REF="$SUSFS_REF"
+    EFFECTIVE_SUSFS_REF="$(sanitize_ref "$SUSFS_REF")"
     if [ -z "$EFFECTIVE_SUSFS_REF" ] || [ "$EFFECTIVE_SUSFS_REF" = "verified" ]; then
         EFFECTIVE_SUSFS_REF="$SUSFS_VERIFIED_PIN"
     elif [ "$EFFECTIVE_SUSFS_REF" = "latest" ] || [ "$EFFECTIVE_SUSFS_REF" = "auto" ]; then
@@ -294,38 +302,41 @@ if [ "$USE_SUSFS" = "1" ]; then
         echo "[+] Applying 10_enable_susfs_for_ksu.patch to KernelSU"
         if ! (cd "$ROOT_SRC_DIR" && patch -p1 -F3 --batch --forward < "$KSU_SUSFS_PATCH"); then
             if [ "$ALLOW_KSU_SUSFS_PATCH_FUZZ" = "1" ]; then
-                echo "::warning::10_enable_susfs_for_ksu.patch had rejects; cleaning .rej for KernelSU pin compatibility"
-                find "$ROOT_SRC_DIR" -name '*.rej' -delete
+                echo "::warning::10_enable_susfs_for_ksu.patch failed cleanly; reverting ROOT_SRC_DIR to avoid partial patch corruption"
+                git -C "$ROOT_SRC_DIR" reset --hard HEAD
+                git -C "$ROOT_SRC_DIR" clean -fd
+                USE_SUSFS="0"
             else
                 check_no_rejects "$ROOT_SRC_DIR" "10_enable_susfs_for_ksu.patch"
             fi
         fi
     fi
 
-    cp -a "$SUSFS_DIR/kernel_patches/fs/." "$KERNEL_DIR/fs/"
-    cp -a "$SUSFS_DIR/kernel_patches/include/linux/." "$KERNEL_DIR/include/linux/"
+    if [ "$USE_SUSFS" = "1" ]; then
+        cp -a "$SUSFS_DIR/kernel_patches/fs/." "$KERNEL_DIR/fs/"
+        cp -a "$SUSFS_DIR/kernel_patches/include/linux/." "$KERNEL_DIR/include/linux/"
 
-    SUSFS_PATCH="$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch"
-    [ -f "$SUSFS_PATCH" ] || { echo "ERROR: Missing $SUSFS_PATCH" >&2; exit 1; }
-    patch -p1 --batch < "$SUSFS_PATCH"
-    check_no_rejects "$KERNEL_DIR" "50_add_susfs_in_gki-android15-6.6.patch"
+        SUSFS_PATCH="$SUSFS_DIR/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch"
+        [ -f "$SUSFS_PATCH" ] || { echo "ERROR: Missing $SUSFS_PATCH" >&2; exit 1; }
+        patch -p1 --batch < "$SUSFS_PATCH"
+        check_no_rejects "$KERNEL_DIR" "50_add_susfs_in_gki-android15-6.6.patch"
 
-    if [ -f "$KERNEL_DIR/fs/proc/task_mmu.c" ] && grep -q 'VMA_PAD_START(' "$KERNEL_DIR/fs/proc/task_mmu.c" && \
-       ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' "$KERNEL_DIR/fs/proc/task_mmu.c"; then
-        sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' "$KERNEL_DIR/fs/proc/task_mmu.c"
-    fi
+        if [ -f "$KERNEL_DIR/fs/proc/task_mmu.c" ] && grep -q 'VMA_PAD_START(' "$KERNEL_DIR/fs/proc/task_mmu.c" && \
+           ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' "$KERNEL_DIR/fs/proc/task_mmu.c"; then
+            sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' "$KERNEL_DIR/fs/proc/task_mmu.c"
+        fi
 
-    SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$KERNEL_DIR/include/linux/susfs.h" | awk '{print $3}' | tr -d '"' || echo 'unknown')"
-    echo "[+] SUSFS version: $SUSFS_VERSION (${SUSFS_COMMIT:0:12})"
+        SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$KERNEL_DIR/include/linux/susfs.h" | awk '{print $3}' | tr -d '"' || echo 'unknown')"
+        echo "[+] SUSFS version: $SUSFS_VERSION (${SUSFS_COMMIT:0:12})"
 
-    ensure_susfs_kconfig_defaults
+        ensure_susfs_kconfig_defaults
 
-    PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
-    if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
-        if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
-            if [ "$ALLOW_MISSING_FUSE_SUSFS_HOOK" = "1" ]; then
-                echo "::warning::Adding weak compat stub for susfs_is_fuse_dirent_sus_path in FinaSU path_hide.c"
-                python3 - "$PATH_HIDE_C" <<'PY'
+        PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
+        if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
+            if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
+                if [ "$ALLOW_MISSING_FUSE_SUSFS_HOOK" = "1" ]; then
+                    echo "::warning::Adding weak compat stub for susfs_is_fuse_dirent_sus_path in FinaSU path_hide.c"
+                    python3 - "$PATH_HIDE_C" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
@@ -340,15 +351,16 @@ if "susfs_is_fuse_dirent_sus_path" in src and "__attribute__((weak))" not in src
 if src != orig:
     p.write_text(src, encoding="utf-8")
 PY
-            else
-                echo "ERROR: Missing susfs_is_fuse_dirent_sus_path for FinaSU" >&2
-                exit 1
+                else
+                    echo "ERROR: Missing susfs_is_fuse_dirent_sus_path for FinaSU" >&2
+                    exit 1
+                fi
             fi
         fi
-    fi
 
-    if [ -f "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" ]; then
-        sh "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_DIR" || true
+        if [ -f "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" ]; then
+            sh "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_DIR" || true
+        fi
     fi
 else
     echo "=== [3/8] Skipping SUSFS (disabled for ${ROOT_IMPL}) ==="
