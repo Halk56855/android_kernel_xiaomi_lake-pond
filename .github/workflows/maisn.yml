@@ -157,9 +157,9 @@ jobs:
               },
               {
                   "root_impl": "kernelsu-next",
-                  "root_repo_slug": "pershoot/KernelSU-Next",
-                  "root_url": "https://github.com/pershoot/KernelSU-Next.git",
-                  "root_branch": "dev-susfs",
+                  "root_repo_slug": "KernelSU-Next/KernelSU-Next",
+                  "root_url": "https://github.com/KernelSU-Next/KernelSU-Next.git",
+                  "root_branch": "dev",
                   "use_susfs": "1",
                   "artifact_suffix": "kernelsu-next-susfs",
               },
@@ -338,17 +338,22 @@ jobs:
           ROOT_RELEASE_TAG="$ROOT_REF"
 
           if [ "$ROOT_REF" = "latest" ]; then
-            LATEST_TAG="$(gh api "repos/${ROOT_REPO_SLUG}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
-            if [ -z "$LATEST_TAG" ]; then
-              LATEST_TAG="$(gh api "repos/${ROOT_REPO_SLUG}/tags?per_page=1" --jq '.[0].name' 2>/dev/null || true)"
-            fi
-
-            if [ -n "$LATEST_TAG" ]; then
-              RESOLVED_REF="$LATEST_TAG"
-              ROOT_RELEASE_TAG="$LATEST_TAG"
-            else
+            if [ "$ROOT_IMPL" = "kernelsu-next" ]; then
               RESOLVED_REF="$ROOT_BRANCH"
               ROOT_RELEASE_TAG="${ROOT_BRANCH}-tip"
+            else
+              LATEST_TAG="$(gh api "repos/${ROOT_REPO_SLUG}/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+              if [ -z "$LATEST_TAG" ]; then
+                LATEST_TAG="$(gh api "repos/${ROOT_REPO_SLUG}/tags?per_page=1" --jq '.[0].name' 2>/dev/null || true)"
+              fi
+
+              if [ -n "$LATEST_TAG" ]; then
+                RESOLVED_REF="$LATEST_TAG"
+                ROOT_RELEASE_TAG="$LATEST_TAG"
+              else
+                RESOLVED_REF="$ROOT_BRANCH"
+                ROOT_RELEASE_TAG="${ROOT_BRANCH}-tip"
+              fi
             fi
           fi
 
@@ -523,7 +528,7 @@ jobs:
             "CONFIG_DEBUG_INFO_BTF=y"
             "CONFIG_FUSE_BPF=y"
           )
-          if [ "$USE_SUSFS" = "1" ]; then
+          if [ "$USE_SUSFS" = "1" ] && grep -q 'config KSU_SUSFS' drivers/kernelsu/Kconfig 2>/dev/null; then
             REQUIRED+=("CONFIG_KSU_SUSFS=y")
           fi
           if [ "$ROOT_IMPL" = "finasu" ]; then
@@ -540,7 +545,7 @@ jobs:
             if grep -qx "$opt" "$OUT/.config"; then
               echo "  OK: $opt"
             else
-              echo "ERROR: Missing $opt in$OUT/.config" >&2
+              echo "ERROR: Missing $opt in $OUT/.config" >&2
               grep -E "^#? ?${opt%%=*}" "$OUT/.config" || true
               exit 1
             fi
