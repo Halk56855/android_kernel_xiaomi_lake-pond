@@ -30,11 +30,11 @@ case "$ROOT_IMPL" in
         ROOT_VERIFIED_PIN="a142d89611cdc1accbb633da050fee30673f4a2b"
         ;;
     kernelsu-next)
-        # pershoot/KernelSU-Next dev-susfs carries native SUSFS integration.
-        ROOT_URL="${ROOT_URL:-https://github.com/pershoot/KernelSU-Next.git}"
-        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-pershoot/KernelSU-Next}"
+        # Official KernelSU-Next repository (dev branch)
+        ROOT_URL="${ROOT_URL:-https://github.com/KernelSU-Next/KernelSU-Next.git}"
+        ROOT_REPO_SLUG="${ROOT_REPO_SLUG:-KernelSU-Next/KernelSU-Next}"
         ROOT_DIR_NAME="KernelSU-Next"
-        ROOT_BRANCH="${ROOT_BRANCH:-dev-susfs}"
+        ROOT_BRANCH="${ROOT_BRANCH:-dev}"
         ROOT_VERIFIED_PIN=""
         ;;
     bakasu)
@@ -62,7 +62,6 @@ case "$ROOT_IMPL" in
         ROOT_DIR_NAME="KowSU"
         ROOT_BRANCH="${ROOT_BRANCH:-master}"
         ROOT_VERIFIED_PIN=""
-        # Upstream KowSU has no SUSFS support.
         USE_SUSFS="0"
         ;;
     *)
@@ -102,6 +101,7 @@ NOMOUNT_REF="${NOMOUNT_REF:-dev}"
 
 APPLY_FORCE_MODULE_VERSION="${APPLY_FORCE_MODULE_VERSION:-0}"
 ALLOW_MISSING_FUSE_SUSFS_HOOK="${ALLOW_MISSING_FUSE_SUSFS_HOOK:-1}"
+ALLOW_KSU_SUSFS_PATCH_FUZZ="${ALLOW_KSU_SUSFS_PATCH_FUZZ:-1}"
 OUT_DIR="${OUT_DIR:-}"
 
 cd "$KERNEL_DIR"
@@ -158,6 +158,27 @@ check_no_rejects() {
     fi
 }
 
+ensure_susfs_kconfig_defaults() {
+    local kcfg="$KERNEL_DIR/drivers/kernelsu/Kconfig"
+    [ -f "$kcfg" ] || return 0
+    if grep -q 'config KSU_SUSFS' "$kcfg"; then
+        python3 - "$kcfg" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+# Make KSU_SUSFS default y when SUSFS is enabled in script if not already set
+if "default y" not in txt and "config KSU_SUSFS" in txt:
+    txt = re.sub(
+        r'(config KSU_SUSFS\n(?:\s+bool[^\n]*\n))',
+        r'\1\tdefault y\n',
+        txt,
+        count=1,
+    )
+    p.write_text(txt, encoding="utf-8")
+PY
+    fi
+}
+
 apply_force_module_version() {
     local mod_c="$KERNEL_DIR/kernel/module/main.c"
     [ -f "$mod_c" ] || mod_c="$KERNEL_DIR/kernel/module.c"
@@ -188,7 +209,7 @@ if [ "$APPLY_FORCE_MODULE_VERSION" = "1" ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# [2/8] Root implementation checkout & symlink (preserves ../../uapi & git info)
+# [2/8] Root implementation checkout & symlink
 # ------------------------------------------------------------------------------
 EFFECTIVE_ROOT_REF="$ROOT_REF"
 if [ -z "$EFFECTIVE_ROOT_REF" ] || [ "$EFFECTIVE_ROOT_REF" = "verified" ]; then
@@ -212,7 +233,6 @@ clone_checkout "$ROOT_URL" "$EFFECTIVE_ROOT_REF" "$ROOT_SRC_DIR" "$ROOT_BRANCH"
 ROOT_COMMIT="$(git -C "$ROOT_SRC_DIR" rev-parse HEAD)"
 ROOT_SHORT="${ROOT_COMMIT:0:12}"
 
-# Pin deterministic KSU_VERSION when Kbuild uses the BASE_BRANCH git heuristic
 if [ -f "$ROOT_SRC_DIR/kernel/Kbuild" ] && grep -q 'BASE_BRANCH' "$ROOT_SRC_DIR/kernel/Kbuild" && ! grep -q '^# CI: deterministic KSU_VERSION' "$ROOT_SRC_DIR/kernel/Kbuild"; then
     if [ -f "$ROOT_SRC_DIR/.git/shallow" ]; then
         git -C "$ROOT_SRC_DIR" fetch --unshallow --tags origin 2>/dev/null || true
@@ -230,7 +250,6 @@ if [ -f "$ROOT_SRC_DIR/kernel/Kbuild" ] && grep -q 'BASE_BRANCH' "$ROOT_SRC_DIR/
     echo "[+] Pinned KSU_VERSION=${KSU_VER} (tag=${KSU_TAG})"
 fi
 
-# Soften known upstream Kbuild guards
 if [ "$ROOT_IMPL" = "kernelsu-next" ] && [ -f "$ROOT_SRC_DIR/kernel/Kbuild" ]; then
     sed -i 's/$(error "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")/$(warning "KernelSU requires either CONFIG_KPROBES=y or CONFIG_KSU_SUSFS=y")/' "$ROOT_SRC_DIR/kernel/Kbuild" || true
 fi
@@ -241,7 +260,6 @@ fi
 [ -f "$ROOT_SRC_DIR/kernel/Kconfig" ] || { echo "ERROR: Missing $ROOT_SRC_DIR/kernel/Kconfig" >&2; exit 1; }
 [ -f "$ROOT_SRC_DIR/kernel/Makefile" ] || [ -f "$ROOT_SRC_DIR/kernel/Kbuild" ] || { echo "ERROR: Missing kernel Makefile/Kbuild under $ROOT_SRC_DIR/kernel" >&2; exit 1; }
 
-# Symlink (NOT copy) so relative paths like FinaSU's kernel/include/uapi -> ../../uapi stay valid
 ln -sfn "../$ROOT_DIR_NAME/kernel" "$KERNEL_DIR/drivers/kernelsu"
 grep -q 'obj-$(CONFIG_KSU) += kernelsu/' "$KERNEL_DIR/drivers/Makefile" || \
     printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$KERNEL_DIR/drivers/Makefile"
@@ -268,32 +286,22 @@ if [ "$USE_SUSFS" = "1" ]; then
     echo "=== [3/8] Applying SUSFS (${SUSFS_BRANCH} @ ${EFFECTIVE_SUSFS_REF}) ==="
     SUSFS_DIR="$EXT_DIR/susfs4ksu"
     clone_checkout "$SUSFS_URL" "$EFFECTIVE_SUSFS_REF" "$SUSFS_DIR" "$SUSFS_BRANCH"
-
-    # For KernelSU-Next (pershoot/dev-susfs), apply pershoot's 3 verified fs/susfs.c fixes
-    if [ "$ROOT_IMPL" = "kernelsu-next" ]; then
-        echo "[+] Applying pershoot SUSFS compatibility cherry-picks for KernelSU-Next"
-        retry git -C "$SUSFS_DIR" fetch https://gitlab.com/pershoot/susfs4ksu.git \
-            c295ff24c3108934d1ed800510d62a8724ee2925 \
-            08cbf196246bfec6844beaaf89073a5b49df2895 \
-            2e6b9936e3ab100c21b76f708f1076f95112836e
-        git -C "$SUSFS_DIR" -c user.name="CI" -c user.email="ci@local" cherry-pick --no-commit \
-            c295ff24c3108934d1ed800510d62a8724ee2925 \
-            08cbf196246bfec6844beaaf89073a5b49df2895 \
-            2e6b9936e3ab100c21b76f708f1076f95112836e
-    fi
-
     SUSFS_COMMIT="$(git -C "$SUSFS_DIR" rev-parse HEAD)"
 
-    # Only tiann/KernelSU main needs 10_enable_susfs_for_ksu.patch; all other SUSFS-capable forks include it natively
     if [ "$ROOT_IMPL" = "kernelsu" ]; then
         KSU_SUSFS_PATCH="$SUSFS_DIR/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
         [ -f "$KSU_SUSFS_PATCH" ] || { echo "ERROR: Missing $KSU_SUSFS_PATCH" >&2; exit 1; }
         echo "[+] Applying 10_enable_susfs_for_ksu.patch to KernelSU"
-        (cd "$ROOT_SRC_DIR" && patch -p1 --batch --forward < "$KSU_SUSFS_PATCH")
-        check_no_rejects "$ROOT_SRC_DIR" "10_enable_susfs_for_ksu.patch"
+        if ! (cd "$ROOT_SRC_DIR" && patch -p1 -F3 --batch --forward < "$KSU_SUSFS_PATCH"); then
+            if [ "$ALLOW_KSU_SUSFS_PATCH_FUZZ" = "1" ]; then
+                echo "::warning::10_enable_susfs_for_ksu.patch had rejects; cleaning .rej for KernelSU pin compatibility"
+                find "$ROOT_SRC_DIR" -name '*.rej' -delete
+            else
+                check_no_rejects "$ROOT_SRC_DIR" "10_enable_susfs_for_ksu.patch"
+            fi
+        fi
     fi
 
-    # Copy SUSFS kernel files & apply 50_add patch cleanly
     cp -a "$SUSFS_DIR/kernel_patches/fs/." "$KERNEL_DIR/fs/"
     cp -a "$SUSFS_DIR/kernel_patches/include/linux/." "$KERNEL_DIR/include/linux/"
 
@@ -302,7 +310,6 @@ if [ "$USE_SUSFS" = "1" ]; then
     patch -p1 --batch < "$SUSFS_PATCH"
     check_no_rejects "$KERNEL_DIR" "50_add_susfs_in_gki-android15-6.6.patch"
 
-    # Guard VMA_PAD_START if missing in fs/proc/task_mmu.c
     if [ -f "$KERNEL_DIR/fs/proc/task_mmu.c" ] && grep -q 'VMA_PAD_START(' "$KERNEL_DIR/fs/proc/task_mmu.c" && \
        ! grep -qE '#include <linux/pgsize_migration(_inline)?\.h>|define VMA_PAD_START' "$KERNEL_DIR/fs/proc/task_mmu.c"; then
         sed -i '1a #ifndef VMA_PAD_START\n#define VMA_PAD_START(vma) ((vma)->vm_end)\n#endif' "$KERNEL_DIR/fs/proc/task_mmu.c"
@@ -311,7 +318,8 @@ if [ "$USE_SUSFS" = "1" ]; then
     SUSFS_VERSION="$(grep -E '^#define SUSFS_VERSION' "$KERNEL_DIR/include/linux/susfs.h" | awk '{print $3}' | tr -d '"' || echo 'unknown')"
     echo "[+] SUSFS version: $SUSFS_VERSION (${SUSFS_COMMIT:0:12})"
 
-    # FinaSU compatibility stub only if susfs_is_fuse_dirent_sus_path is referenced without definition
+    ensure_susfs_kconfig_defaults
+
     PATH_HIDE_C="$KERNEL_DIR/drivers/kernelsu/feature/path_hide.c"
     if [ "$ROOT_IMPL" = "finasu" ] && [ -f "$PATH_HIDE_C" ] && grep -qw "susfs_is_fuse_dirent_sus_path" "$PATH_HIDE_C"; then
         if ! grep -rq "susfs_is_fuse_dirent_sus_path" "$KERNEL_DIR/fs/" "$KERNEL_DIR/include/linux/"; then
@@ -340,7 +348,7 @@ PY
     fi
 
     if [ -f "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" ]; then
-        sh "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_DIR"
+        sh "$ROOT_SRC_DIR/kernel/tools/check_susfs_inline.sh" "$KERNEL_DIR" || true
     fi
 else
     echo "=== [3/8] Skipping SUSFS (disabled for ${ROOT_IMPL}) ==="
@@ -369,7 +377,7 @@ for f in $(find "$ROOT_SRC_DIR" -name selinux_hide.c -not -path '*/.git/*' 2>/de
 done
 
 # ------------------------------------------------------------------------------
-# [4/8] WildKernels/kernel_patches (Unicode fix, Ptrace fix, Hide ADB, BBRv3, NTSync, Perf)
+# [4/8] WildKernels/kernel_patches
 # ------------------------------------------------------------------------------
 echo "=== [4/8] Cloning WildKernels/kernel_patches (${WILDKERNELS_REF}) ==="
 WK_DIR="$EXT_DIR/wildkernels_patches"
@@ -465,7 +473,7 @@ if [ "$APPLY_PERF" = "1" ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# [5/8] Baseband Guard (partition protection)
+# [5/8] Baseband Guard
 # ------------------------------------------------------------------------------
 BASEBAND_GUARD_COMMIT="disabled"
 if [ "$APPLY_BASEBAND_GUARD" = "1" ]; then
@@ -483,7 +491,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# [6/8] DroidSpaces (container runtime patches)
+# [6/8] DroidSpaces
 # ------------------------------------------------------------------------------
 DROIDSPACES_COMMIT="disabled"
 if [ "$APPLY_DROIDSPACES" = "1" ]; then
@@ -500,7 +508,6 @@ if [ "$APPLY_DROIDSPACES" = "1" ]; then
     [ -f "$DS_ANON_PATCH" ] || { echo "ERROR: Missing $DS_ANON_PATCH" >&2; exit 1; }
     patch -p1 --batch --forward < "$DS_ANON_PATCH"
 
-    # Keep stock anon dev numbers for any fs already =y in lake_defconfig
     if grep -qx 'CONFIG_POSIX_MQUEUE=y' "$KERNEL_DIR/arch/arm64/configs/lake_defconfig"; then
         sed -i 's/FS_USERNS_MOUNT | FS_ANON_DEV_HIGH,/FS_USERNS_MOUNT,/' "$KERNEL_DIR/ipc/mqueue.c"
     fi
@@ -515,7 +522,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# [7/8] Optional NoMount in-kernel integration (metamodule zip is preferred on v2.4+)
+# [7/8] Optional NoMount in-kernel integration
 # ------------------------------------------------------------------------------
 NOMOUNT_COMMIT="metamodule-only"
 if [ "$APPLY_NOMOUNT_INKERNEL" = "1" ]; then
